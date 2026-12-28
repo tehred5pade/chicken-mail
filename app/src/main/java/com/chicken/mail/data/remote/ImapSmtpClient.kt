@@ -462,7 +462,90 @@ class ImapSmtpClient(
         updateImapFlag(account, thread, Flags.Flag.FLAGGED, isFlagged)
 
     override suspend fun moveToTrash(account: EmailAccount, thread: EmailThread): Result<Unit> =
-        updateImapFlag(account, thread, Flags.Flag.DELETED, true)
+        moveOrRemoveFromInbox(
+            account = account,
+            thread = thread,
+            candidateTargetFolders = listOf("[Gmail]/Trash", "Trash", "Deleted Items", "Deleted Messages", "INBOX.Trash")
+        )
+
+    override suspend fun archiveThread(account: EmailAccount, thread: EmailThread): Result<Unit> =
+        moveOrRemoveFromInbox(
+            account = account,
+            thread = thread,
+            // On Gmail IMAP, deleting from INBOX automatically archives into [Gmail]/All Mail
+            candidateTargetFolders = if (account.imapHost.contains("gmail.com", ignoreCase = true)) {
+                emptyList()
+            } else {
+                listOf("Archive", "Archives", "INBOX.Archive", "All Mail")
+            }
+        )
+
+    override suspend fun emptyTrash(account: EmailAccount): Result<Unit> = withContext(Dispatchers.IO) {
+        val password = credentialStore.getPassword(account.id) ?: return@withContext Result.success(Unit)
+        if (account.imapHost.isBlank()) return@withContext Result.success(Unit)
+
+        runCatching {
+            val props = buildImapProps(account.imapHost, account.imapPort, account.useSsl)
+            val session = Session.getInstance(props)
+            val store = session.getStore(if (account.useSsl) "imaps" else "imap")
+            try {
+                store.connect(account.imapHost, account.imapPort, account.emailAddress, password)
+                val trashNames = listOf("[Gmail]/Trash", "Trash", "Deleted Items", "Deleted Messages", "INBOX.Trash")
+                val trashFolder = trashNames.firstNotNullOfOrNull { name ->
+                    runCatching {
+                        val f = store.getFolder(name)
+                        if (f.exists()) f else null
+                    }.getOrNull()
+                } ?: return@runCatching
+
+                trashFolder.open(Folder.READ_WRITE)
+                val count = trashFolder.messageCount
+                if (count > 0) {
+                    val all = trashFolder.getMessages(1, count)
+                    trashFolder.setFlags(all, Flags(Flags.Flag.DELETED), true)
+                }
+                trashFolder.close(true)
+            } finally {
+                if (store.isConnected) store.close()
+            }
+        }
+    }
+
+    private suspend fun moveOrRemoveFromInbox(
+        account: EmailAccount,
+        thread: EmailThread,
+        candidateTargetFolders: List<String>
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val password = credentialStore.getPassword(account.id) ?: return@withContext Result.success(Unit)
+        if (account.imapHost.isBlank()) return@withContext Result.success(Unit)
+
+        runCatching {
+            val props = buildImapProps(account.imapHost, account.imapPort, account.useSsl)
+            val session = Session.getInstance(props)
+            val store = session.getStore(if (account.useSsl) "imaps" else "imap")
+            try {
+                store.connect(account.imapHost, account.imapPort, account.emailAddress, password)
+                val inbox = store.getFolder("INBOX")
+                inbox.open(Folder.READ_WRITE)
+                val matched = findMatchingMessages(inbox, thread)
+                if (matched.isNotEmpty()) {
+                    val targetFolder = candidateTargetFolders.firstNotNullOfOrNull { name ->
+                        runCatching {
+                            val f = store.getFolder(name)
+                            if (f.exists()) f else null
+                        }.getOrNull()
+                    }
+                    if (targetFolder != null) {
+                        runCatching { inbox.copyMessages(matched, targetFolder) }
+                    }
+                    inbox.setFlags(matched, Flags(Flags.Flag.DELETED), true)
+                }
+                inbox.close(true)
+            } finally {
+                if (store.isConnected) store.close()
+            }
+        }
+    }
 
     private suspend fun updateImapFlag(
         account: EmailAccount,
@@ -481,19 +564,43 @@ class ImapSmtpClient(
                 store.connect(account.imapHost, account.imapPort, account.emailAddress, password)
                 val inbox = store.getFolder("INBOX")
                 inbox.open(Folder.READ_WRITE)
-                val total = inbox.messageCount
-                val start = (total - 50 + 1).coerceAtLeast(1)
-                val targetKey = normalizeSubjectKey(thread.subject)
-                for (msg in inbox.getMessages(start, total)) {
-                    if (normalizeSubjectKey(msg.subject.orEmpty()) == targetKey) {
-                        msg.setFlag(flag, value)
-                    }
+                val matched = findMatchingMessages(inbox, thread)
+                if (matched.isNotEmpty()) {
+                    inbox.setFlags(matched, Flags(flag), value)
                 }
                 inbox.close(flag == Flags.Flag.DELETED)
             } finally {
                 if (store.isConnected) store.close()
             }
         }
+    }
+
+    /**
+     * Finds server messages matching [thread] across the full INBOX using IMAP SEARCH
+     * (Message-ID header first, then Subject search), with a fast recent-envelope fallback.
+     */
+    private fun findMatchingMessages(inbox: Folder, thread: EmailThread): Array<Message> {
+        val targetKey = normalizeSubjectKey(thread.subject)
+        if (thread.remoteThreadId.isNotBlank() && thread.remoteThreadId.contains("@")) {
+            val byId = runCatching {
+                inbox.search(javax.mail.search.HeaderTerm("Message-ID", thread.remoteThreadId))
+            }.getOrNull()
+            if (!byId.isNullOrEmpty()) return byId
+        }
+        val cleanSubject = thread.subject.trim()
+        if (cleanSubject.isNotBlank() && cleanSubject != "(No subject)") {
+            val bySubj = runCatching {
+                inbox.search(javax.mail.search.SubjectTerm(cleanSubject))
+            }.getOrNull()?.filter { normalizeSubjectKey(it.subject.orEmpty()) == targetKey }
+            if (!bySubj.isNullOrEmpty()) return bySubj.toTypedArray()
+        }
+        val total = inbox.messageCount
+        if (total == 0) return emptyArray()
+        val start = (total - 80 + 1).coerceAtLeast(1)
+        val recent = inbox.getMessages(start, total)
+        val fp = javax.mail.FetchProfile().apply { add(javax.mail.FetchProfile.Item.ENVELOPE) }
+        inbox.fetch(recent, fp)
+        return recent.filter { normalizeSubjectKey(it.subject.orEmpty()) == targetKey }.toTypedArray()
     }
 
     private fun buildImapProps(host: String, port: Int, useSsl: Boolean): Properties = Properties().apply {

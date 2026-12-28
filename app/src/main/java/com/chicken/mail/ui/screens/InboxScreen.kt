@@ -139,6 +139,7 @@ fun InboxScreen(
     val listState = rememberLazyListState()
     val expandFab by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
     var showEditSidebarDialog by remember { mutableStateOf(false) }
+    var showEmptyTrashDialog by remember { mutableStateOf(false) }
     var snoozeTargetThreadId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
@@ -250,6 +251,42 @@ fun InboxScreen(
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+
+                    if (filter == InboxFilter.Folder(MailFolder.TRASH) && searchQuery.isBlank() && threads.isNotEmpty()) {
+                        Surface(
+                            onClick = { showEmptyTrashDialog = true },
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Delete,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = "${threads.size} conversation(s) in Trash",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "Clear Trash",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.error
                                 )
                             }
                         }
@@ -443,6 +480,31 @@ fun InboxScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showEditSidebarDialog = false }) { Text("Done") }
+            }
+        )
+    }
+
+    if (showEmptyTrashDialog) {
+        AlertDialog(
+            onDismissRequest = { showEmptyTrashDialog = false },
+            title = { Text("Clear Trash?", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Text(
+                    "Permanently delete all ${threads.size} conversation(s) in Trash and empty Trash on your connected mail server(s)? This cannot be undone."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showEmptyTrashDialog = false
+                        viewModel.clearTrash()
+                    }
+                ) {
+                    Text("Clear Trash", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEmptyTrashDialog = false }) { Text("Cancel") }
             }
         )
     }

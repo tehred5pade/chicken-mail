@@ -1,0 +1,6 @@
+- Smart Auto-View: suspected business, newsletter, and automated emails open in Original Gmail-style view while personal emails from individuals open like text messages
+- Per-account Load 500 and Load All options in Settings with live progress
+- Per-account custom email signatures automatically appended to all sent emails & replies
+- Clear Trash button with confirmation (clears locally and empties Trash on connected mail servers)
+- Full two-way Archive, Trash, Read, and Star sync across desktop mail clients
+- Added phone screenshots to F-Droid Fastlane metadata

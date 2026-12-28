@@ -131,4 +131,65 @@ class PrivacyAndIntelligenceTest {
         assertTrue(safeHtml.contains("<table"))
         assertTrue(safeHtml.contains("https://cdn.example.com/hero.jpg"))
     }
+
+    @Test
+    fun classifiesBusinessVsIndividualEmailsAccurately() {
+        val personalThread = com.chicken.mail.data.model.EmailThread(
+            id = "t_person",
+            accountId = "a1",
+            subject = "Dinner tonight?",
+            snippet = "Hey are you free at 7?",
+            primarySenderName = "Alex Morgan",
+            primarySenderEmail = "alex.morgan@gmail.com",
+            participantsSummary = "Alex Morgan",
+            latestTimestamp = 1_700_000_000_000L
+        )
+        val personalMsg = EmailMessage(
+            id = "m_person",
+            threadId = "t_person",
+            accountId = "a1",
+            senderName = "Alex Morgan",
+            senderEmail = "alex.morgan@gmail.com",
+            recipientEmails = "me@gmail.com",
+            subject = "Dinner tonight?",
+            bodyPlain = "Hey! Want to grab tacos at 7?",
+            timestamp = 1_700_000_000_000L
+        )
+        assertFalse(
+            com.chicken.mail.data.privacy.SenderClassifier.isSuspectedBusiness(
+                personalThread,
+                listOf(personalMsg)
+            )
+        )
+
+        val businessThread = com.chicken.mail.data.model.EmailThread(
+            id = "t_biz",
+            accountId = "a1",
+            subject = "Your order has shipped",
+            snippet = "Track your package",
+            primarySenderName = "Acme Store",
+            primarySenderEmail = "no-reply@orders.acmestore.com",
+            participantsSummary = "Acme Store",
+            latestTimestamp = 1_700_000_000_000L
+        )
+        assertTrue(
+            com.chicken.mail.data.privacy.SenderClassifier.isSuspectedBusiness(
+                businessThread,
+                emptyList()
+            )
+        )
+    }
+
+    @Test
+    fun appendsAccountSignatureWithoutDuplication() {
+        val signed = com.chicken.mail.data.repository.MailRepository.appendSignature(
+            body = "Sounds good, see you then!",
+            signature = "Best,\nJordan"
+        )
+        assertEquals("Sounds good, see you then!\n\n-- \nBest,\nJordan", signed)
+        // Idempotent when already present
+        assertEquals(signed, com.chicken.mail.data.repository.MailRepository.appendSignature(signed, "Best,\nJordan"))
+        // Blank signature leaves body unchanged
+        assertEquals("Hello", com.chicken.mail.data.repository.MailRepository.appendSignature("Hello", "   "))
+    }
 }

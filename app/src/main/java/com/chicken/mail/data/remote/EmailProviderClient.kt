@@ -47,4 +47,6 @@ interface EmailProviderClient {
     suspend fun setRead(account: EmailAccount, thread: EmailThread, isRead: Boolean): Result<Unit>
     suspend fun setFlagged(account: EmailAccount, thread: EmailThread, isFlagged: Boolean): Result<Unit>
     suspend fun moveToTrash(account: EmailAccount, thread: EmailThread): Result<Unit>
+    suspend fun archiveThread(account: EmailAccount, thread: EmailThread): Result<Unit> = Result.success(Unit)
+    suspend fun emptyTrash(account: EmailAccount): Result<Unit> = Result.success(Unit)
 }

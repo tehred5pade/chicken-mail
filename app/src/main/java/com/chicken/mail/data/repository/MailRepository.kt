@@ -52,6 +52,9 @@ class MailRepository(
 
     fun observeTotalLoadedMessageCount(): Flow<Int> = dao.observeTotalLoadedMessageCount()
 
+    fun observeLoadedCountsByAccount(): Flow<Map<String, Int>> =
+        dao.observeLoadedCountsByAccount().map { list -> list.associate { it.accountId to it.count } }
+
     private val imapOffsetByAccount = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val gmailNextPageByAccount = java.util.concurrent.ConcurrentHashMap<String, String>()
 
@@ -158,6 +161,10 @@ class MailRepository(
         dao.updateAccount(account.copy(notificationsEnabled = enabled))
     }
 
+    suspend fun updateAccountSignature(accountId: String, signature: String) {
+        dao.updateAccountSignature(accountId, signature.trim())
+    }
+
     suspend fun syncAllAccounts(notifyNewMail: Boolean = true): SyncSummary = coroutineScope {
         val accounts = dao.getEnabledAccounts()
         val settings = settingsRepository.getCurrentSettings()
@@ -245,52 +252,80 @@ class MailRepository(
      */
     suspend fun loadOlderEmails(additionalCount: Int): SyncSummary = coroutineScope {
         val accounts = dao.getEnabledAccounts()
-        val settings = settingsRepository.getCurrentSettings()
-
         val results = accounts.map { account ->
-            async {
-                val client = when (account.providerType) {
-                    ProviderType.GMAIL_OAUTH -> gmailApiClient
-                    ProviderType.IMAP_SMTP -> imapSmtpClient
-                    ProviderType.DEMO -> return@async SyncSummary(0)
-                }
-
-                val existingIds = dao.getExistingMessageIds(account.id).toSet()
-                val loadedCount = dao.getLoadedMessageCountForAccount(account.id)
-                val currentOffset = imapOffsetByAccount[account.id] ?: loadedCount.coerceAtLeast(25)
-                val pageToken = gmailNextPageByAccount[account.id]
-
-                val res = client.syncRecentMail(
-                    account = account,
-                    maxThreads = additionalCount,
-                    skipMessageIds = existingIds,
-                    offsetFromNewest = currentOffset,
-                    pageToken = pageToken
-                )
-                if (res.error != null) {
-                    return@async SyncSummary(0, listOf("${account.emailAddress}: ${res.error}"))
-                }
-
-                imapOffsetByAccount[account.id] = currentOffset + additionalCount
-                if (!res.nextPageToken.isNullOrBlank()) {
-                    gmailNextPageByAccount[account.id] = res.nextPageToken
-                }
-
-                val routedThreads = res.threads.map { incoming ->
-                    routeIncomingThread(incoming, settings.senderScreenerEnabled, settings.autoBundleNewsletters)
-                }
-                if (routedThreads.isNotEmpty()) dao.upsertThreads(routedThreads)
-                if (res.messages.isNotEmpty()) dao.upsertMessages(res.messages)
-
-                val newlyAdded = res.messages.count { it.id !in existingIds }
-                SyncSummary(newlyAdded)
-            }
+            async { loadAccountEmails(account.id, additionalCount) }
         }.map { it.await() }
 
         val totalAdded = results.sumOf { it.newMessageCount }
         val errors = results.flatMap { it.errors }
         onInboxChanged()
         SyncSummary(totalAdded, errors)
+    }
+
+    /**
+     * Loads [targetCount] older emails (e.g. 500) or ALL remaining emails ([targetCount] == null)
+     * for a single account in fast 250-message batches, saving after every batch so progress is live.
+     */
+    suspend fun loadAccountEmails(
+        accountId: String,
+        targetCount: Int?,
+        onProgress: (loadedSoFar: Int) -> Unit = {}
+    ): SyncSummary {
+        val account = dao.getAccountById(accountId)
+            ?: return SyncSummary(0, listOf("Account not found"))
+        val settings = settingsRepository.getCurrentSettings()
+        val client = when (account.providerType) {
+            ProviderType.GMAIL_OAUTH -> gmailApiClient
+            ProviderType.IMAP_SMTP -> imapSmtpClient
+            ProviderType.DEMO -> return SyncSummary(0)
+        }
+
+        var totalAdded = 0
+        var remaining = targetCount ?: Int.MAX_VALUE
+        val batchSize = 250
+
+        while (remaining > 0) {
+            val chunk = remaining.coerceAtMost(batchSize)
+            val existingIds = dao.getExistingMessageIds(account.id).toSet()
+            val loadedCount = dao.getLoadedMessageCountForAccount(account.id)
+            val currentOffset = imapOffsetByAccount[account.id] ?: loadedCount.coerceAtLeast(25)
+            val pageToken = gmailNextPageByAccount[account.id]
+
+            val res = client.syncRecentMail(
+                account = account,
+                maxThreads = chunk,
+                skipMessageIds = existingIds,
+                offsetFromNewest = currentOffset,
+                pageToken = pageToken
+            )
+            if (res.error != null) {
+                onInboxChanged()
+                return SyncSummary(totalAdded, listOf("${account.emailAddress}: ${res.error}"))
+            }
+
+            imapOffsetByAccount[account.id] = currentOffset + chunk
+            if (!res.nextPageToken.isNullOrBlank()) {
+                gmailNextPageByAccount[account.id] = res.nextPageToken
+            }
+
+            val routedThreads = res.threads.map { incoming ->
+                routeIncomingThread(incoming, settings.senderScreenerEnabled, settings.autoBundleNewsletters)
+            }
+            if (routedThreads.isNotEmpty()) dao.upsertThreads(routedThreads)
+            if (res.messages.isNotEmpty()) dao.upsertMessages(res.messages)
+
+            val newlyAdded = res.messages.count { it.id !in existingIds }
+            totalAdded += newlyAdded
+            onProgress(totalAdded)
+            onInboxChanged()
+
+            if (targetCount != null) {
+                remaining -= chunk
+            }
+            if (!res.hasMoreOnServer) break
+        }
+
+        return SyncSummary(totalAdded)
     }
 
     private suspend fun routeIncomingThread(
@@ -487,19 +522,20 @@ class MailRepository(
     }
 
     suspend fun sendReply(threadId: String, bodyText: String): Result<EmailMessage> {
-        val cleanBody = bodyText.trim()
-        if (cleanBody.isEmpty()) return Result.failure(IllegalArgumentException("Reply cannot be empty"))
+        val rawBody = bodyText.trim()
+        if (rawBody.isEmpty()) return Result.failure(IllegalArgumentException("Reply cannot be empty"))
 
         val thread = dao.getThreadById(threadId)
             ?: return Result.failure(IllegalStateException("Thread not found"))
         val account = dao.getAccountById(thread.accountId)
             ?: return Result.failure(IllegalStateException("Account not found"))
 
+        val finalBody = appendSignature(rawBody, account.signature)
         val toAddress = thread.primarySenderEmail
         val remoteSendId = when (account.providerType) {
-            ProviderType.GMAIL_OAUTH -> gmailApiClient.sendReply(account, thread, toAddress, cleanBody)
+            ProviderType.GMAIL_OAUTH -> gmailApiClient.sendReply(account, thread, toAddress, finalBody)
                 .getOrElse { return Result.failure(it) }
-            ProviderType.IMAP_SMTP -> imapSmtpClient.sendReply(account, thread, toAddress, cleanBody)
+            ProviderType.IMAP_SMTP -> imapSmtpClient.sendReply(account, thread, toAddress, finalBody)
                 .getOrElse { return Result.failure(it) }
             ProviderType.DEMO -> "local_${System.currentTimeMillis()}"
         }
@@ -514,7 +550,7 @@ class MailRepository(
             senderEmail = account.emailAddress,
             recipientEmails = toAddress,
             subject = if (thread.subject.startsWith("Re:", true)) thread.subject else "Re: ${thread.subject}",
-            bodyPlain = cleanBody,
+            bodyPlain = finalBody,
             timestamp = now,
             isFromMe = true,
             isRead = true
@@ -523,7 +559,7 @@ class MailRepository(
         dao.upsertMessage(outgoing)
         dao.upsertThread(
             thread.copy(
-                snippet = "You: $cleanBody".take(140),
+                snippet = "You: $rawBody".take(140),
                 latestTimestamp = now,
                 isUnread = false,
                 messageCount = thread.messageCount + 1
@@ -543,12 +579,13 @@ class MailRepository(
             ?: return Result.failure(IllegalStateException("Account not found"))
         val cleanTo = toAddress.trim()
         val cleanSubject = subject.trim().ifBlank { "(No subject)" }
-        val cleanBody = body.trim()
+        val rawBody = body.trim()
+        val finalBody = appendSignature(rawBody, account.signature)
 
         val remoteId = when (account.providerType) {
-            ProviderType.GMAIL_OAUTH -> gmailApiClient.sendNewEmail(account, cleanTo, cleanSubject, cleanBody)
+            ProviderType.GMAIL_OAUTH -> gmailApiClient.sendNewEmail(account, cleanTo, cleanSubject, finalBody)
                 .getOrElse { return Result.failure(it) }
-            ProviderType.IMAP_SMTP -> imapSmtpClient.sendNewEmail(account, cleanTo, cleanSubject, cleanBody)
+            ProviderType.IMAP_SMTP -> imapSmtpClient.sendNewEmail(account, cleanTo, cleanSubject, finalBody)
                 .getOrElse { return Result.failure(it) }
             ProviderType.DEMO -> "local_${System.currentTimeMillis()}"
         }
@@ -561,7 +598,7 @@ class MailRepository(
             accountId = account.id,
             remoteThreadId = remoteId,
             subject = cleanSubject,
-            snippet = "You: $cleanBody".take(140),
+            snippet = "You: $rawBody".take(140),
             primarySenderName = recipientName,
             primarySenderEmail = cleanTo,
             participantsSummary = recipientName,
@@ -579,7 +616,7 @@ class MailRepository(
             senderEmail = account.emailAddress,
             recipientEmails = cleanTo,
             subject = cleanSubject,
-            bodyPlain = cleanBody,
+            bodyPlain = finalBody,
             timestamp = now,
             isFromMe = true,
             isRead = true
@@ -621,8 +658,8 @@ class MailRepository(
     suspend fun moveToFolder(threadId: String, folder: MailFolder) {
         val thread = dao.getThreadById(threadId) ?: return
         dao.setThreadFolder(threadId, folder)
+        val account = dao.getAccountById(thread.accountId)
         if (folder == MailFolder.TRASH) {
-            val account = dao.getAccountById(thread.accountId)
             when (account?.providerType) {
                 ProviderType.GMAIL_OAUTH -> gmailApiClient.moveToTrash(account, thread)
                 ProviderType.IMAP_SMTP -> imapSmtpClient.moveToTrash(account, thread)
@@ -630,9 +667,47 @@ class MailRepository(
             }
             notificationManager.cancelThreadNotification(threadId)
         } else if (folder == MailFolder.ARCHIVE) {
+            when (account?.providerType) {
+                ProviderType.GMAIL_OAUTH -> gmailApiClient.archiveThread(account, thread)
+                ProviderType.IMAP_SMTP -> imapSmtpClient.archiveThread(account, thread)
+                else -> Unit
+            }
             notificationManager.cancelThreadNotification(threadId)
         }
         onInboxChanged()
+    }
+
+    /**
+     * Permanently clears all trashed conversations locally and empties Trash on connected mail servers.
+     */
+    suspend fun clearTrash(): Int = coroutineScope {
+        val trashThreads = dao.getTrashThreads()
+        trashThreads.forEach { notificationManager.cancelThreadNotification(it.id) }
+        val deletedLocal = dao.deleteAllTrashThreads()
+
+        val accounts = dao.getEnabledAccounts()
+        accounts.map { account ->
+            async {
+                when (account.providerType) {
+                    ProviderType.GMAIL_OAUTH -> gmailApiClient.emptyTrash(account)
+                    ProviderType.IMAP_SMTP -> imapSmtpClient.emptyTrash(account)
+                    ProviderType.DEMO -> Result.success(Unit)
+                }
+            }
+        }.forEach { it.await() }
+
+        onInboxChanged()
+        deletedLocal
+    }
+
+    companion object {
+        fun appendSignature(body: String, signature: String): String {
+            val cleanBody = body.trimEnd()
+            val cleanSig = signature.trim()
+            if (cleanSig.isBlank()) return cleanBody
+            if (cleanBody.endsWith(cleanSig)) return cleanBody
+            return if (cleanBody.isBlank()) "-- \n$cleanSig" else "$cleanBody\n\n-- \n$cleanSig"
+        }
     }
 
     suspend fun simulateIncomingPushEmail(): EmailThread? {

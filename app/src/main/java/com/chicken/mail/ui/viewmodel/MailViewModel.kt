@@ -45,6 +45,12 @@ data class PendingUndoSend(
     val remainingSeconds: Int
 )
 
+data class AccountLoadProgress(
+    val accountId: String,
+    val isLoadAll: Boolean,
+    val loadedSoFar: Int = 0
+)
+
 data class UpdateUiState(
     val isChecking: Boolean = false,
     val availableRelease: com.chicken.mail.update.ReleaseInfo? = null,
@@ -79,6 +85,10 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _loadingOlderTargetCount = MutableStateFlow<Int?>(null)
     val loadingOlderTargetCount: StateFlow<Int?> = _loadingOlderTargetCount.asStateFlow()
+
+    private val _accountLoadProgress = MutableStateFlow<AccountLoadProgress?>(null)
+    val accountLoadProgress: StateFlow<AccountLoadProgress?> = _accountLoadProgress.asStateFlow()
+    private var accountLoadJob: Job? = null
 
     private val _pendingUndoSend = MutableStateFlow<PendingUndoSend?>(null)
     val pendingUndoSend: StateFlow<PendingUndoSend?> = _pendingUndoSend.asStateFlow()
@@ -119,6 +129,9 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
 
     val totalLoadedMessages: StateFlow<Int> = repo.observeTotalLoadedMessageCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val loadedCountsByAccount: StateFlow<Map<String, Int>> = repo.observeLoadedCountsByAccount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     val screenerThreads: StateFlow<List<ThreadWithAccount>> = repo.observeUnifiedInbox(MailFolder.SCREENER)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -193,6 +206,54 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
                 _isLoadingOlderEmails.value = false
                 _loadingOlderTargetCount.value = null
             }
+        }
+    }
+
+    fun loadEmailsForAccount(accountId: String, targetCount: Int?) {
+        if (_accountLoadProgress.value != null) return
+        accountLoadJob = viewModelScope.launch {
+            _accountLoadProgress.value = AccountLoadProgress(
+                accountId = accountId,
+                isLoadAll = targetCount == null,
+                loadedSoFar = 0
+            )
+            try {
+                val summary = repo.loadAccountEmails(
+                    accountId = accountId,
+                    targetCount = targetCount,
+                    onProgress = { loaded ->
+                        _accountLoadProgress.value = _accountLoadProgress.value?.copy(loadedSoFar = loaded)
+                    }
+                )
+                val msg = when {
+                    summary.errors.isNotEmpty() -> summary.errors.first()
+                    summary.newMessageCount > 0 -> "Loaded ${summary.newMessageCount} email(s)"
+                    else -> "All available emails are already loaded"
+                }
+                _snackbarEvents.emit(msg)
+            } finally {
+                _accountLoadProgress.value = null
+            }
+        }
+    }
+
+    fun cancelAccountEmailLoad() {
+        accountLoadJob?.cancel()
+        accountLoadJob = null
+        _accountLoadProgress.value = null
+    }
+
+    fun updateAccountSignature(accountId: String, signature: String) {
+        viewModelScope.launch {
+            repo.updateAccountSignature(accountId, signature)
+            _snackbarEvents.emit(if (signature.isBlank()) "Signature cleared" else "Signature saved")
+        }
+    }
+
+    fun clearTrash() {
+        viewModelScope.launch {
+            val count = repo.clearTrash()
+            _snackbarEvents.emit(if (count > 0) "Cleared $count conversation(s) from Trash" else "Trash cleared")
         }
     }
 

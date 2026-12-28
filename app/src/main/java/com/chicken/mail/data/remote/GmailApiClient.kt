@@ -402,6 +402,38 @@ class GmailApiClient(
             }.map { Unit }
         }
 
+    override suspend fun archiveThread(account: EmailAccount, thread: EmailThread): Result<Unit> =
+        modifyThreadLabels(
+            account = account,
+            remoteThreadId = thread.remoteThreadId,
+            addLabels = emptyList(),
+            removeLabels = listOf("INBOX")
+        )
+
+    override suspend fun emptyTrash(account: EmailAccount): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val listBody = executeWithAuthRetry(account) { token ->
+                Request.Builder()
+                    .url("$baseUrl/threads?maxResults=100&labelIds=TRASH")
+                    .header("Authorization", "Bearer $token")
+                    .get()
+                    .build()
+            }.getOrNull() ?: return@runCatching
+            val refs = JSONObject(listBody).optJSONArray("threads") ?: return@runCatching
+            for (i in 0 until refs.length()) {
+                val tid = refs.getJSONObject(i).optString("id")
+                if (tid.isBlank()) continue
+                executeWithAuthRetry(account) { token ->
+                    Request.Builder()
+                        .url("$baseUrl/threads/$tid")
+                        .header("Authorization", "Bearer $token")
+                        .delete()
+                        .build()
+                }
+            }
+        }
+    }
+
     private suspend fun modifyThreadLabels(
         account: EmailAccount,
         remoteThreadId: String,

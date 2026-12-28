@@ -31,6 +31,11 @@ data class ThreadWithAccountTuple(
     )
 }
 
+data class AccountMessageCount(
+    val accountId: String,
+    val count: Int
+)
+
 @Dao
 interface EmailDao {
 
@@ -52,6 +57,9 @@ interface EmailDao {
 
     @Update
     suspend fun updateAccount(account: EmailAccount)
+
+    @Query("UPDATE email_accounts SET signature = :signature WHERE id = :accountId")
+    suspend fun updateAccountSignature(accountId: String, signature: String)
 
     @Query("DELETE FROM email_accounts WHERE id = :accountId")
     suspend fun deleteAccount(accountId: String)
@@ -160,6 +168,9 @@ interface EmailDao {
     @Query("SELECT COUNT(*) FROM email_messages")
     fun observeTotalLoadedMessageCount(): Flow<Int>
 
+    @Query("SELECT accountId, COUNT(*) AS count FROM email_messages GROUP BY accountId")
+    fun observeLoadedCountsByAccount(): Flow<List<AccountMessageCount>>
+
     @Query("SELECT COUNT(*) FROM email_messages WHERE accountId = :accountId")
     suspend fun getLoadedMessageCountForAccount(accountId: String): Int
 
@@ -192,6 +203,12 @@ interface EmailDao {
 
     @Query("DELETE FROM email_threads WHERE id = :threadId")
     suspend fun permanentlyDeleteThread(threadId: String)
+
+    @Query("SELECT * FROM email_threads WHERE folder = 'TRASH'")
+    suspend fun getTrashThreads(): List<EmailThread>
+
+    @Query("DELETE FROM email_threads WHERE folder = 'TRASH'")
+    suspend fun deleteAllTrashThreads(): Int
 
     // --- Messages inside a Chat Thread ---
     @Query("SELECT * FROM email_messages WHERE threadId = :threadId ORDER BY timestamp ASC")

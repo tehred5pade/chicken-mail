@@ -170,7 +170,7 @@ private fun ChatThreadPage(
 
     var draftReply by remember(threadId) { mutableStateOf("") }
     var showHeaderDetails by remember(threadId) { mutableStateOf(false) }
-    var showOriginalEmailView by remember(threadId) { mutableStateOf(false) }
+    var userOverrodeViewMode by remember(threadId) { mutableStateOf<Boolean?>(null) }
     var loadImagesForThisEmail by remember(threadId) { mutableStateOf(false) }
     var showSnoozeDialog by remember(threadId) { mutableStateOf(false) }
     var showScheduleReplyDialog by remember(threadId) { mutableStateOf(false) }
@@ -181,6 +181,10 @@ private fun ChatThreadPage(
     val listState = rememberLazyListState()
 
     val thread = threadInfo?.thread
+    val isSuspectedBusiness = remember(thread, messages) {
+        com.chicken.mail.data.privacy.SenderClassifier.isSuspectedBusiness(thread, messages)
+    }
+    val showOriginalEmailView = userOverrodeViewMode ?: isSuspectedBusiness
     val senderTrustedForImages = thread != null &&
         thread.primarySenderEmail.lowercase() in settings.trustedImageSenders
     val allowRemoteImages = !settings.blockRemoteImages || senderTrustedForImages || loadImagesForThisEmail
@@ -258,7 +262,7 @@ private fun ChatThreadPage(
                         if (thread != null) {
                             // Toggle Original Email View (Gmail-style) vs Chat View
                             IconButton(
-                                onClick = { showOriginalEmailView = !showOriginalEmailView }
+                                onClick = { userOverrodeViewMode = !showOriginalEmailView }
                             ) {
                                 Icon(
                                     imageVector = if (showOriginalEmailView) Icons.Outlined.Forum else Icons.Outlined.Article,
@@ -360,7 +364,7 @@ private fun ChatThreadPage(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 AssistChip(
-                                    onClick = { showOriginalEmailView = !showOriginalEmailView },
+                                    onClick = { userOverrodeViewMode = !showOriginalEmailView },
                                     leadingIcon = {
                                         Icon(
                                             imageVector = if (showOriginalEmailView) Icons.Outlined.Forum else Icons.Outlined.Article,

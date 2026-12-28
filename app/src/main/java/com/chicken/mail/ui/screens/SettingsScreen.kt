@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -88,6 +89,8 @@ fun SettingsScreen(
     val context = LocalContext.current
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
+    val loadedCountsByAccount by viewModel.loadedCountsByAccount.collectAsStateWithLifecycle()
+    val accountLoadProgress by viewModel.accountLoadProgress.collectAsStateWithLifecycle()
     val updateState by viewModel.updateUiState.collectAsStateWithLifecycle()
 
     var showIntervalDialog by remember { mutableStateOf(false) }
@@ -97,6 +100,8 @@ fun SettingsScreen(
     var editingQuickResponseIndex by remember { mutableStateOf<Int?>(null) }
     var showAddQuickResponseDialog by remember { mutableStateOf(false) }
     var quickResponseDraft by remember { mutableStateOf("") }
+    var editingSignatureAccount by remember { mutableStateOf<com.chicken.mail.data.model.EmailAccount?>(null) }
+    var signatureDraft by remember { mutableStateOf("") }
 
     var aiKeyInput by remember { mutableStateOf(viewModel.getStoredAiApiKey()) }
     var aiModelInput by remember(settings.aiModelName) { mutableStateOf(settings.aiModelName) }
@@ -520,23 +525,110 @@ fun SettingsScreen(
             // 7. Unified Accounts
             SettingsSectionCard(
                 title = "Unified Accounts (${accounts.size})",
-                subtitle = "All enabled accounts merge automatically into All Inboxes."
+                subtitle = "All enabled accounts merge into All Inboxes. Load older mail or set a signature per account."
             ) {
-                accounts.forEach { account ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                accounts.forEachIndexed { idx, account ->
+                    val loadedCount = loadedCountsByAccount[account.id] ?: 0
+                    val isThisLoading = accountLoadProgress?.accountId == account.id
+                    val anyAccountLoading = accountLoadProgress != null
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(Color(account.colorHex)))
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(account.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                            Text("${account.emailAddress} · ${account.providerType.name}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(Color(account.colorHex)))
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(account.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${account.emailAddress} · $loadedCount loaded",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (account.signature.isNotBlank()) {
+                                    Text(
+                                        text = "Signature: ${account.signature.replace("\n", " ")}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            Switch(checked = account.enabled, onCheckedChange = { viewModel.toggleAccountEnabled(account, it) })
+                            IconButton(onClick = { viewModel.removeAccount(account.id) }) {
+                                Icon(Icons.Outlined.Delete, contentDescription = "Remove account", tint = MaterialTheme.colorScheme.error)
+                            }
                         }
-                        Switch(checked = account.enabled, onCheckedChange = { viewModel.toggleAccountEnabled(account, it) })
-                        IconButton(onClick = { viewModel.removeAccount(account.id) }) {
-                            Icon(Icons.Outlined.Delete, contentDescription = "Remove account", tint = MaterialTheme.colorScheme.error)
+
+                        if (isThisLoading) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                androidx.compose.material3.CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Text(
+                                    text = if (accountLoadProgress?.isLoadAll == true) {
+                                        "Loading all emails… +${accountLoadProgress?.loadedSoFar ?: 0} added"
+                                    } else {
+                                        "Loading up to 500 emails… +${accountLoadProgress?.loadedSoFar ?: 0} added"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { viewModel.cancelAccountEmailLoad() }) {
+                                    Text("Stop")
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        editingSignatureAccount = account
+                                        signatureDraft = account.signature
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.weight(1.1f)
+                                ) {
+                                    Text(
+                                        text = if (account.signature.isBlank()) "Signature" else "Edit Sig",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                                FilledTonalButton(
+                                    enabled = !anyAccountLoading,
+                                    onClick = { viewModel.loadEmailsForAccount(account.id, 500) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Load 500", style = MaterialTheme.typography.labelMedium)
+                                }
+                                FilledTonalButton(
+                                    enabled = !anyAccountLoading,
+                                    onClick = { viewModel.loadEmailsForAccount(account.id, null) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Load All", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
                         }
+                    }
+                    if (idx < accounts.lastIndex) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -787,11 +879,58 @@ fun SettingsScreen(
                 ) { Text("Save") }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    showAddQuickResponseDialog = false
-                    editingQuickResponseIndex = null
-                }) { Text("Cancel") }
-            }
+                    TextButton(onClick = {
+                        showAddQuickResponseDialog = false
+                        editingQuickResponseIndex = null
+                    }) { Text("Cancel") }
+                }
+            )
+        }
+
+        val sigAccount = editingSignatureAccount
+        if (sigAccount != null) {
+            AlertDialog(
+                onDismissRequest = { editingSignatureAccount = null },
+                title = { Text("Email Signature", fontWeight = FontWeight.SemiBold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Appended automatically to every email and reply sent from ${sigAccount.emailAddress}.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = signatureDraft,
+                            onValueChange = { signatureDraft = it },
+                            label = { Text("Signature") },
+                            placeholder = { Text("e.g. Sent from Chicken Mail") },
+                            minLines = 2,
+                            maxLines = 5,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            viewModel.updateAccountSignature(sigAccount.id, signatureDraft)
+                            editingSignatureAccount = null
+                        }
+                    ) { Text("Save") }
+                },
+                dismissButton = {
+                    Row {
+                        if (sigAccount.signature.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    viewModel.updateAccountSignature(sigAccount.id, "")
+                                    editingSignatureAccount = null
+                                }
+                            ) { Text("Clear", color = MaterialTheme.colorScheme.error) }
+                        }
+                        TextButton(onClick = { editingSignatureAccount = null }) { Text("Cancel") }
+                    }
+                }
         )
     }
 }

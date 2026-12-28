@@ -23,7 +23,8 @@ data class EmailAccount(
     val useSsl: Boolean = true,
     val enabled: Boolean = true,
     val notificationsEnabled: Boolean = true,
-    val lastSyncEpochMs: Long = 0L
+    val lastSyncEpochMs: Long = 0L,
+    val signature: String = ""
 )
 
 data class ProviderPreset(
