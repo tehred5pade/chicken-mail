@@ -14,7 +14,7 @@
   - **Editable Quick Responses** in Settings—shown both as Android notification Direct Reply chips and above the chat thread composer.
 
 ## Quick Setup (Android APK)
-1. Download the latest `Chicken-v0.1.apk` from the **Releases** tab and install it on Android 8.0+.
+1. Download **[Chicken-v0.1.apk](https://github.com/tehred5pade/chicken-mail/raw/apk-releases/Chicken-v0.1.apk)** (or visit the [Releases](https://github.com/tehred5pade/chicken-mail/releases/tag/v0.1) page) and install it on Android 8.0+.
 2. Tap **Connect your first email**.
 3. **For Gmail** (no Google Cloud setup required):
    - Leave **Gmail (App Password)** selected (`imap.gmail.com:993` / `smtp.gmail.com:465`).
