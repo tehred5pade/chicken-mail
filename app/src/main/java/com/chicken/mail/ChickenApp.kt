@@ -101,7 +101,7 @@ class ChickenApp : Application() {
             val hasImap = database.emailDao().getEnabledAccounts()
                 .any { it.providerType == ProviderType.IMAP_SMTP }
             syncScheduler.applySchedule(settings, hasLiveImapAccounts = hasImap)
-            syncScheduler.scheduleDailyUpdateCheck(settings.autoCheckUpdates)
+            syncScheduler.scheduleDailyUpdateCheck(BuildConfig.ENABLE_SELF_UPDATER && settings.autoCheckUpdates)
         }
     }
 }

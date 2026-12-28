@@ -1,8 +1,6 @@
 package com.chicken.mail
 
 import android.Manifest
-import android.accounts.AccountManager
-import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -10,7 +8,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabsIntent
@@ -23,8 +20,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.chicken.mail.data.remote.GoogleOAuthHelper
 import com.chicken.mail.data.remote.PkceSession
+import com.chicken.mail.data.remote.PlayAuthController
+import com.chicken.mail.data.remote.PlayServicesAuthBridge
 import com.chicken.mail.notifications.ChickenNotificationManager
 import com.chicken.mail.ui.components.AccountColorOptions
 import com.chicken.mail.ui.screens.AddAccountScreen
@@ -34,9 +32,6 @@ import com.chicken.mail.ui.screens.InboxScreen
 import com.chicken.mail.ui.screens.SettingsScreen
 import com.chicken.mail.ui.theme.ChickenTheme
 import com.chicken.mail.ui.viewmodel.MailViewModel
-import com.google.android.gms.auth.api.identity.AuthorizationResult
-import com.google.android.gms.auth.api.identity.Identity
-import com.google.android.gms.common.api.ApiException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
@@ -53,40 +48,24 @@ class MainActivity : ComponentActivity() {
     private val pendingOpenCompose = MutableStateFlow(false)
     private val googleAuthState = MutableStateFlow(GoogleAuthUiState())
 
-    private var pendingGoogleAccountEmail: String? = null
     private var activePkceSession: PkceSession? = null
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* Permission result handled cleanly before posting notifications */ }
 
-    private val googleAccountPickerLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val chosenEmail = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
-            pendingGoogleAccountEmail = chosenEmail
-            authorizeGmailViaPlayServices(chosenEmail)
-        } else {
-            googleAuthState.value = GoogleAuthUiState(isAuthorizing = false)
+    private val playAuthController: PlayAuthController = PlayServicesAuthBridge.createController(
+        activity = this,
+        onAuthorizingChange = { authorizing ->
+            googleAuthState.value = googleAuthState.value.copy(isAuthorizing = authorizing)
+        },
+        onError = { err ->
+            googleAuthState.value = GoogleAuthUiState(isAuthorizing = false, setupErrorDetail = err)
+        },
+        onAuthorized = { accessToken, fallbackEmail ->
+            completePlayServicesAuthorization(accessToken, fallbackEmail)
         }
-    }
-
-    private val googleAuthResolutionLauncher = registerForActivityResult(
-        ActivityResultContracts.StartIntentSenderForResult()
-    ) { result ->
-        if (result.resultCode != Activity.RESULT_OK || result.data == null) {
-            googleAuthState.value = GoogleAuthUiState(isAuthorizing = false)
-            return@registerForActivityResult
-        }
-        try {
-            val authResult = Identity.getAuthorizationClient(this)
-                .getAuthorizationResultFromIntent(result.data)
-            completePlayServicesAuthorization(authResult)
-        } catch (e: ApiException) {
-            handleGoogleAuthFailure(e)
-        }
-    }
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -194,15 +173,17 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                com.chicken.mail.ui.components.UpdateAvailableDialog(
-                    state = updateState,
-                    onDownloadAndInstall = {
-                        viewModel.downloadAndInstallUpdate { installIntent ->
-                            runCatching { startActivity(installIntent) }
-                        }
-                    },
-                    onDismiss = viewModel::dismissUpdateDialog
-                )
+                if (BuildConfig.ENABLE_SELF_UPDATER) {
+                    com.chicken.mail.ui.components.UpdateAvailableDialog(
+                        state = updateState,
+                        onDownloadAndInstall = {
+                            viewModel.downloadAndInstallUpdate { installIntent ->
+                                runCatching { startActivity(installIntent) }
+                            }
+                        },
+                        onDismiss = viewModel::dismissUpdateDialog
+                    )
+                }
             }
         }
     }
@@ -227,7 +208,9 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        if (intent?.getBooleanExtra(ChickenNotificationManager.EXTRA_OPEN_UPDATE_DIALOG, false) == true) {
+        if (BuildConfig.ENABLE_SELF_UPDATER &&
+            intent?.getBooleanExtra(ChickenNotificationManager.EXTRA_OPEN_UPDATE_DIALOG, false) == true
+        ) {
             viewModel.openUpdateDialog()
             return
         }
@@ -253,14 +236,14 @@ class MainActivity : ComponentActivity() {
      * Thunderbird-style Google Login:
      * 1. When a Google OAuth Android Client ID is baked into the APK (BuildConfig.GMAIL_OAUTH_CLIENT_ID),
      *    opens Chrome Custom Tabs with OAuth 2.0 + PKCE for real refresh_tokens on ANY Android device.
-     * 2. Otherwise falls back to Google Identity AuthorizationClient (and shows clear setup info if unconfigured).
+     * 2. Otherwise delegates to the flavor-specific PlayServicesAuthBridge (pure FOSS notice in F-Droid builds).
      */
     private fun launchGoogleSignIn() {
         val bakedClientId = BuildConfig.GMAIL_OAUTH_CLIENT_ID.trim()
         if (bakedClientId.isNotBlank()) {
             launchBrowserPkceOAuth(bakedClientId)
         } else {
-            launchPlayServicesAuthorization()
+            playAuthController.launch()
         }
     }
 
@@ -276,7 +259,6 @@ class MainActivity : ComponentActivity() {
                 .build()
             customTabs.launchUrl(this, session.authorizationUrl)
         }.onFailure {
-            // Fallback to default browser if Chrome Custom Tabs provider isn't installed
             runCatching {
                 startActivity(Intent(Intent.ACTION_VIEW, session.authorizationUrl))
             }.onFailure { err ->
@@ -350,64 +332,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun launchPlayServicesAuthorization() {
-        googleAuthState.value = GoogleAuthUiState(isAuthorizing = true)
-        val pickerIntent = AccountManager.newChooseAccountIntent(
-            null,
-            null,
-            arrayOf("com.google"),
-            null,
-            null,
-            null,
-            null
-        )
-        runCatching {
-            googleAccountPickerLauncher.launch(pickerIntent)
-        }.onFailure {
-            pendingGoogleAccountEmail = null
-            authorizeGmailViaPlayServices(null)
-        }
-    }
-
-    private fun authorizeGmailViaPlayServices(accountEmail: String?) {
-        val request = GoogleOAuthHelper.buildAuthorizationRequest(accountEmail)
-        Identity.getAuthorizationClient(this)
-            .authorize(request)
-            .addOnSuccessListener { authResult ->
-                if (authResult.hasResolution()) {
-                    val intentSender = authResult.pendingIntent?.intentSender
-                    if (intentSender != null) {
-                        googleAuthResolutionLauncher.launch(
-                            IntentSenderRequest.Builder(intentSender).build()
-                        )
-                    } else {
-                        googleAuthState.value = GoogleAuthUiState(
-                            isAuthorizing = false,
-                            setupErrorDetail = "Google authorization required consent, but no prompt was returned."
-                        )
-                    }
-                } else {
-                    completePlayServicesAuthorization(authResult)
-                }
-            }
-            .addOnFailureListener { exc -> handleGoogleAuthFailure(exc) }
-    }
-
-    private fun completePlayServicesAuthorization(authResult: AuthorizationResult) {
-        val accessToken = authResult.accessToken
-        if (accessToken.isNullOrBlank()) {
-            googleAuthState.value = GoogleAuthUiState(
-                isAuthorizing = false,
-                setupErrorDetail = "Google did not return an OAuth access token. Ensure the Gmail API is enabled and your account is listed as a Test User."
-            )
-            return
-        }
-
+    private fun completePlayServicesAuthorization(accessToken: String, fallbackEmail: String?) {
         val app = application as ChickenApp
         lifecycleScope.launch {
             val profileEmail = app.gmailApiClient.fetchProfileEmail(accessToken)
                 .getOrNull()
-                ?: pendingGoogleAccountEmail
+                ?: fallbackEmail
 
             if (profileEmail.isNullOrBlank()) {
                 googleAuthState.value = GoogleAuthUiState(
@@ -429,18 +359,5 @@ class MainActivity : ComponentActivity() {
             )
             googleAuthState.value = GoogleAuthUiState(isAuthorizing = false, connectedSuccess = true)
         }
-    }
-
-    private fun handleGoogleAuthFailure(exc: Exception) {
-        val statusCode = (exc as? ApiException)?.statusCode
-        val detail = when (statusCode) {
-            10 -> "No Google Cloud OAuth 2.0 Android Client ID is baked into this APK yet (code 10). Create an Android OAuth Client ID with the package name and SHA-1 below so we can bake it into Chicken."
-            16 -> "Sign-in was canceled."
-            else -> "Google authorization failed${statusCode?.let { " (code $it)" } ?: ""}: ${exc.localizedMessage ?: "Unknown error"}"
-        }
-        googleAuthState.value = GoogleAuthUiState(
-            isAuthorizing = false,
-            setupErrorDetail = if (statusCode == 16) null else detail
-        )
     }
 }

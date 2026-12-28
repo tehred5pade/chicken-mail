@@ -1,0 +1,6 @@
+- Pure FOSS build flavor for F-Droid (zero Google Play Services, zero in-app APK self-updater, reproducible dependency metadata)
+- Swipe right for next newer email and swipe left for previous older email
+- Original Gmail-style HTML email view toggle inside thread screen
+- Pure black launch splash screen and cleaner starred-only email rows
+- Instant search across loaded emails with +100 / +500 / +1,000 older-email backfill
+- Much faster parallel & incremental inbox refresh

@@ -1,50 +1,18 @@
 package com.chicken.mail.data.remote
 
-import android.accounts.Account
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
-import com.google.android.gms.auth.api.identity.AuthorizationRequest
-import com.google.android.gms.auth.api.identity.Identity
-import com.google.android.gms.common.api.Scope
-import kotlinx.coroutines.tasks.await
 import java.security.MessageDigest
 
 /**
- * Modern Google Identity Services (AuthorizationClient) helper supporting multiple Gmail accounts,
- * background silent token refresh, and dynamic runtime APK SHA-1 inspection.
+ * Helper for runtime APK signing certificate inspection and optional flavor-specific
+ * silent OAuth token refresh (no-op in pure FOSS F-Droid builds).
  */
 object GoogleOAuthHelper {
 
-    val GMAIL_SCOPES: List<Scope> = listOf(
-        Scope("https://www.googleapis.com/auth/gmail.modify"),
-        Scope("https://www.googleapis.com/auth/gmail.send")
-    )
-
-    fun buildAuthorizationRequest(accountEmail: String? = null): AuthorizationRequest {
-        val builder = AuthorizationRequest.builder()
-            .setRequestedScopes(GMAIL_SCOPES)
-        if (!accountEmail.isNullOrBlank()) {
-            builder.setAccount(Account(accountEmail, "com.google"))
-        }
-        return builder.build()
-    }
-
-    /**
-     * Silently requests a fresh Gmail OAuth2 access token for an already-authorized Google account
-     * when the cached 1-hour token expires (HTTP 401). Returns null if user interaction is required.
-     */
-    suspend fun refreshAccessTokenSilently(context: Context, accountEmail: String): String? {
-        return runCatching {
-            val request = buildAuthorizationRequest(accountEmail)
-            val result = Identity.getAuthorizationClient(context).authorize(request).await()
-            if (!result.hasResolution()) {
-                result.accessToken
-            } else {
-                null
-            }
-        }.getOrNull()
-    }
+    suspend fun refreshAccessTokenSilently(context: Context, accountEmail: String): String? =
+        PlayServicesAuthBridge.refreshAccessTokenSilently(context, accountEmail)
 
     /**
      * Computes the colon-separated SHA-1 fingerprint of the currently installed APK signing key

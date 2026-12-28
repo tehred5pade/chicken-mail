@@ -594,37 +594,50 @@ fun SettingsScreen(
                 }
             }
 
-            // 10. App Updates (GitHub Releases)
-            SettingsSectionCard(
-                title = "App Updates (GitHub)",
-                subtitle = "Current version: Chicken v${com.chicken.mail.BuildConfig.VERSION_NAME} · tehred5pade/chicken-mail"
-            ) {
-                SettingToggleRow(
-                    title = "Auto-check GitHub for new releases",
-                    subtitle = "Automatically check on startup and daily in the background",
-                    checked = settings.autoCheckUpdates,
-                    onCheckedChange = viewModel::setAutoCheckUpdates
-                )
-                Spacer(Modifier.height(10.dp))
-                FilledTonalButton(
-                    enabled = !updateState.isChecking && !updateState.isDownloading,
-                    onClick = { viewModel.openUpdateDialog() },
-                    modifier = Modifier.fillMaxWidth()
+            // 10. App Updates (GitHub Releases in `github` flavor; F-Droid managed in `foss` flavor)
+            if (com.chicken.mail.BuildConfig.ENABLE_SELF_UPDATER) {
+                SettingsSectionCard(
+                    title = "App Updates (GitHub)",
+                    subtitle = "Current version: Chicken v${com.chicken.mail.BuildConfig.VERSION_NAME} · tehred5pade/chicken-mail"
+                ) {
+                    SettingToggleRow(
+                        title = "Auto-check GitHub for new releases",
+                        subtitle = "Automatically check on startup and daily in the background",
+                        checked = settings.autoCheckUpdates,
+                        onCheckedChange = viewModel::setAutoCheckUpdates
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    FilledTonalButton(
+                        enabled = !updateState.isChecking && !updateState.isDownloading,
+                        onClick = { viewModel.openUpdateDialog() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = when {
+                                updateState.isChecking -> "Checking GitHub releases…"
+                                updateState.availableRelease != null -> "Update Available: ${updateState.availableRelease!!.tagName} — Install"
+                                else -> "Check for Updates Now"
+                            }
+                        )
+                    }
+                    if (!updateState.statusMessage.isNullOrBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = updateState.statusMessage!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (updateState.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            } else {
+                SettingsSectionCard(
+                    title = "App Version & License",
+                    subtitle = "Chicken v${com.chicken.mail.BuildConfig.VERSION_NAME} (FOSS Build) · GPL-3.0-or-later"
                 ) {
                     Text(
-                        text = when {
-                            updateState.isChecking -> "Checking GitHub releases…"
-                            updateState.availableRelease != null -> "Update Available: ${updateState.availableRelease!!.tagName} — Install"
-                            else -> "Check for Updates Now"
-                        }
-                    )
-                }
-                if (!updateState.statusMessage.isNullOrBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = updateState.statusMessage!!,
+                        text = "This open-source build contains zero proprietary Google Play Services and receives updates through F-Droid.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (updateState.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }

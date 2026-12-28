@@ -1,0 +1,14 @@
+Chicken is a free, open-source, local-first Android email client designed with Material 3 (Material You) and an SMS-style conversation view. Click any email thread and read or reply to it like a text message—or tap once to switch to its original Gmail-style HTML email layout.
+
+<b>Key Features</b>
+• <b>SMS-Style Conversations &amp; Original Email View:</b> Read emails as clean chat bubbles with automatic quoted-history collapsing, swipe right for newer and left for older emails, or toggle to the full original HTML email view inside a sandboxed, JavaScript-disabled viewer.
+• <b>Unified Multi-Account Inbox:</b> Combine Gmail (App Password), Outlook/Hotmail, Yahoo, iCloud, Fastmail, and custom IMAP/SMTP accounts into one color-coded chronological inbox.
+• <b>100% Local-First &amp; Private:</b> Connects directly from your device to your mail server with zero third-party cloud proxy and zero proprietary Google Play Services.
+• <b>Tracker &amp; Spy Pixel Blocking:</b> Automatically strips 1x1 spy pixels and URL tracking parameters (utm_*, fbclid, gclid, etc.), with a Settings option to hide remote images unless approved per email or per sender.
+• <b>OpenPGP Support:</b> Detects PGP encrypted and signed messages with one-tap OpenKeychain integration.
+• <b>Power Triage:</b> Optional Sender Screener / Gatekeeper, customizable swipe gestures, Snooze, Send Later, Undo Send (5–30s), One-Tap Unsubscribe, and Newsletter grouping.
+• <b>Fast Refresh &amp; Deep Search:</b> Parallel multi-account incremental sync plus instant local search with one-tap +100 / +500 / +1,000 older-email loading.
+• <b>Android-Native Polish:</b> True AMOLED Black dark mode, pure black launch screen, scrollable &amp; customizable sidebar, customizable notification quick actions &amp; quick replies, and a scrollable home screen widget with one-tap Archive.
+• <b>Optional Zero-Subscription Summaries:</b> Built-in offline on-device thread action/bill/confirmation extractor, plus optional Bring-Your-Own-Key (BYOK) or local Ollama support.
+
+Made in loving memory of Sophia (– Late 2026), the absolute nicest Silkie hen. Pour out some scratch grains for a real one. Bawk in peace.

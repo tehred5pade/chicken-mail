@@ -543,6 +543,7 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
     fun getStoredAiApiKey(): String = credentialStore.getAiApiKey()
 
     fun setAutoCheckUpdates(enabled: Boolean) {
+        if (!com.chicken.mail.BuildConfig.ENABLE_SELF_UPDATER) return
         viewModelScope.launch {
             settingsRepo.setAutoCheckUpdates(enabled)
             syncScheduler.scheduleDailyUpdateCheck(enabled)
@@ -570,6 +571,7 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun checkForUpdates(manual: Boolean, openDialogIfFound: Boolean = manual) {
+        if (!com.chicken.mail.BuildConfig.ENABLE_SELF_UPDATER) return
         if (_updateUiState.value.isChecking || _updateUiState.value.isDownloading) return
         viewModelScope.launch {
             _updateUiState.value = _updateUiState.value.copy(
@@ -608,6 +610,7 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openUpdateDialog() {
+        if (!com.chicken.mail.BuildConfig.ENABLE_SELF_UPDATER) return
         val current = _updateUiState.value
         if (current.availableRelease != null) {
             _updateUiState.value = current.copy(showDialog = true, statusMessage = null, isError = false)
@@ -623,6 +626,7 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
     fun downloadAndInstallUpdate(
         onLaunchIntent: (android.content.Intent) -> Unit
     ) {
+        if (!com.chicken.mail.BuildConfig.ENABLE_SELF_UPDATER) return
         val release = _updateUiState.value.availableRelease ?: return
         val installer = app.apkUpdateInstaller
 

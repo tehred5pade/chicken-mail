@@ -32,13 +32,33 @@ android {
         applicationId = "com.chicken.mail"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.3.3"
+        versionCode = 7
+        versionName = "0.3.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GMAIL_OAUTH_CLIENT_ID", "\"$gmailOAuthClientId\"")
         buildConfigField("String", "OAUTH_REDIRECT_SCHEME", "\"$oauthRedirectScheme\"")
         manifestPlaceholders["oauthRedirectScheme"] = oauthRedirectScheme
+    }
+
+    dependenciesInfo {
+        // Required by F-Droid reproducible builds: omit Google Play's encrypted dependency signing block
+        includeInApk = false
+        includeInBundle = false
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("foss") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ENABLE_SELF_UPDATER", "false")
+            buildConfigField("boolean", "HAS_GMS_AUTH", "false")
+        }
+        create("github") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ENABLE_SELF_UPDATER", "true")
+            buildConfigField("boolean", "HAS_GMS_AUTH", "true")
+        }
     }
 
     signingConfigs {
@@ -125,10 +145,12 @@ dependencies {
 
     implementation(libs.okhttp)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.kotlinx.coroutines.play.services)
-    implementation(libs.play.services.auth)
     implementation(libs.android.mail)
     implementation(libs.android.activation)
+
+    // Proprietary Google Play Services auth is isolated strictly to the `github` flavor
+    "githubImplementation"(libs.kotlinx.coroutines.play.services)
+    "githubImplementation"(libs.play.services.auth)
 
     testImplementation(libs.junit)
     debugImplementation(libs.androidx.ui.tooling)

@@ -226,7 +226,7 @@ fun InboxScreen(
                     )
 
                     val latestRelease = updateState.availableRelease
-                    if (latestRelease != null && searchQuery.isBlank()) {
+                    if (com.chicken.mail.BuildConfig.ENABLE_SELF_UPDATER && latestRelease != null && searchQuery.isBlank()) {
                         Surface(
                             onClick = viewModel::openUpdateDialog,
                             shape = RoundedCornerShape(14.dp),

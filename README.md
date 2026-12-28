@@ -31,14 +31,25 @@
 - **Built-in GitHub Auto-Updater**: Automatically checks `tehred5pade/chicken-mail` releases on startup and daily in the background, then downloads and launches Android's installer in-app with one tap.
 
 ## Quick Setup (Android APK)
-1. Download **[Chicken-v0.3.3.apk](https://github.com/tehred5pade/chicken-mail/raw/apk-releases/Chicken-v0.3.3.apk)** (or visit the [Releases](https://github.com/tehred5pade/chicken-mail/releases) page) and install it on Android 8.0+.
+1. Download **[Chicken-v0.3.4.apk](https://github.com/tehred5pade/chicken-mail/raw/apk-releases/Chicken-v0.3.4.apk)** (or visit the [Releases](https://github.com/tehred5pade/chicken-mail/releases) page) and install it on Android 8.0+.
 2. Tap **Connect your first email**.
 3. **For Gmail** (no Google Cloud setup required):
    - Leave **Gmail (App Password)** selected (`imap.gmail.com:993` / `smtp.gmail.com:465`).
    - Tap **Open Google App Passwords** (requires 2-Step Verification on your Google account), create a 16-character App Password, paste it into Chicken, and tap **Verify & Add to Unified Inbox**.
 4. **For Outlook, Yahoo, iCloud, Fastmail, or custom IMAP**: type your email address (common providers auto-fill server settings) and enter your password or app password.
 
-## Build from Source
+## Build from Source & F-Droid FOSS Flavor
+Chicken provides two Gradle product flavors:
+- **`foss`** (for F-Droid): 100% pure open-source build with zero proprietary Google Play Services, zero `REQUEST_INSTALL_PACKAGES` permission, and no in-app self-updater.
+- **`github`** (for direct GitHub releases): includes the built-in GitHub Releases auto-updater.
+
 ```bash
-./gradlew testDebugUnitTest assembleDebug
+# Run unit tests & build pure FOSS release APK (F-Droid)
+./gradlew testFossDebugUnitTest assembleFossRelease
+
+# Build GitHub direct-release APK
+./gradlew testGithubDebugUnitTest assembleGithubRelease
 ```
+
+## License
+Licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** — see [LICENSE](LICENSE).
