@@ -3,7 +3,6 @@ package com.chicken.mail.ui.screens
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.AllInbox
@@ -43,14 +44,15 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -91,9 +93,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.chicken.mail.data.model.EmailAccount
 import com.chicken.mail.data.model.MailFolder
+import com.chicken.mail.data.model.SidebarItem
 import com.chicken.mail.data.model.SwipeAction
 import com.chicken.mail.data.model.ThreadWithAccount
-import com.chicken.mail.ui.components.AccountBadgePill
 import com.chicken.mail.ui.components.ChickenLogo
 import com.chicken.mail.ui.components.SenderAvatar
 import com.chicken.mail.ui.components.TimePresetDialog
@@ -131,7 +133,7 @@ fun InboxScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val expandFab by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
-    var showAccountSwitcher by remember { mutableStateOf(false) }
+    var showEditSidebarDialog by remember { mutableStateOf(false) }
     var snoozeTargetThreadId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
@@ -173,6 +175,7 @@ fun InboxScreen(
                 screenerCount = screenerCount,
                 snoozedCount = snoozedCount,
                 newsletterCount = newsletterCount,
+                hiddenSidebarItems = settings.hiddenSidebarItems,
                 onSelectFilter = { next ->
                     viewModel.selectFilter(next)
                     scope.launch { drawerState.close() }
@@ -192,7 +195,8 @@ fun InboxScreen(
                 onTestNotification = {
                     scope.launch { drawerState.close() }
                     viewModel.sendTestPushNotification()
-                }
+                },
+                onEditSidebar = { showEditSidebarDialog = true }
             )
         }
     ) {
@@ -213,9 +217,7 @@ fun InboxScreen(
                     GmailPillSearchBar(
                         query = searchQuery,
                         onQueryChange = viewModel::updateSearchQuery,
-                        onMenuClick = { scope.launch { drawerState.open() } },
-                        onAccountAvatarClick = { showAccountSwitcher = true },
-                        activeAccountsCount = accounts.count { it.enabled }
+                        onMenuClick = { scope.launch { drawerState.open() } }
                     )
 
                     val latestRelease = updateState.availableRelease
@@ -363,25 +365,47 @@ fun InboxScreen(
         }
     }
 
-    if (showAccountSwitcher) {
-        AccountSwitcherDialog(
-            accounts = accounts,
-            onDismiss = { showAccountSwitcher = false },
-            onSelectAll = {
-                viewModel.selectFilter(InboxFilter.UnifiedInbox)
-                showAccountSwitcher = false
+    if (showEditSidebarDialog) {
+        AlertDialog(
+            onDismissRequest = { showEditSidebarDialog = false },
+            title = { Text("Customize Sidebar", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "Choose which folders and shortcuts appear in the sidebar. Accounts and Settings are always shown.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                    SidebarItem.entries.forEach { item ->
+                        val isVisible = item.name !in settings.hiddenSidebarItems
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { viewModel.setSidebarItemVisible(item, !isVisible) }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = isVisible,
+                                onCheckedChange = { checked ->
+                                    viewModel.setSidebarItemVisible(item, checked)
+                                }
+                            )
+                            Text(
+                                text = item.label,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
             },
-            onSelectAccount = { acctId ->
-                viewModel.selectFilter(InboxFilter.SingleAccount(acctId))
-                showAccountSwitcher = false
-            },
-            onAddAccount = {
-                showAccountSwitcher = false
-                onOpenAddAccount()
-            },
-            onOpenSettings = {
-                showAccountSwitcher = false
-                onOpenSettings()
+            confirmButton = {
+                TextButton(onClick = { showEditSidebarDialog = false }) { Text("Done") }
             }
         )
     }
@@ -403,9 +427,7 @@ fun InboxScreen(
 private fun GmailPillSearchBar(
     query: String,
     onQueryChange: (String) -> Unit,
-    onMenuClick: () -> Unit,
-    onAccountAvatarClick: () -> Unit,
-    activeAccountsCount: Int
+    onMenuClick: () -> Unit
 ) {
     Surface(
         modifier = Modifier
@@ -429,7 +451,7 @@ private fun GmailPillSearchBar(
                 )
             }
 
-            Box(modifier = Modifier.weight(1f)) {
+            Box(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                 if (query.isEmpty()) {
                     Text(
                         text = "Search in Chicken mail",
@@ -452,30 +474,6 @@ private fun GmailPillSearchBar(
             if (query.isNotEmpty()) {
                 IconButton(onClick = { onQueryChange("") }) {
                     Icon(Icons.Outlined.Close, contentDescription = "Clear search")
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .padding(end = 6.dp)
-                    .clickable(onClick = onAccountAvatarClick)
-            ) {
-                ChickenLogo(size = 34.dp)
-                if (activeAccountsCount > 1) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = activeAccountsCount.toString(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                    }
                 }
             }
         }
@@ -639,41 +637,33 @@ private fun EmailListRow(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Spacer(Modifier.weight(1f))
                         if (thread.hasPgpEncryption) {
+                            Spacer(Modifier.width(4.dp))
                             Icon(
                                 imageVector = Icons.Outlined.Lock,
                                 contentDescription = "PGP Encrypted",
-                                modifier = Modifier.size(13.dp).padding(end = 2.dp),
+                                modifier = Modifier.size(13.dp),
                                 tint = Color(0xFF188038)
                             )
                         }
                         if (thread.trackersBlockedCount > 0) {
+                            Spacer(Modifier.width(4.dp))
                             Icon(
                                 imageVector = Icons.Outlined.Shield,
                                 contentDescription = "Trackers blocked",
-                                modifier = Modifier.size(13.dp).padding(end = 2.dp),
+                                modifier = Modifier.size(13.dp),
                                 tint = MaterialTheme.colorScheme.primary
                             )
                         }
                         if (thread.hasAttachments) {
+                            Spacer(Modifier.width(4.dp))
                             Icon(
                                 imageVector = Icons.Outlined.AttachFile,
                                 contentDescription = "Has attachments",
-                                modifier = Modifier.size(14.dp).padding(end = 2.dp),
+                                modifier = Modifier.size(14.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Icon(
-                            imageVector = if (thread.isFlagged) Icons.Rounded.Star else Icons.Outlined.StarBorder,
-                            contentDescription = if (thread.isFlagged) "Unflag" else "Flag",
-                            tint = if (thread.isFlagged) Color(0xFFF4B400) else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .clickable(onClick = onToggleFlag)
-                                .padding(2.dp)
-                        )
                     }
 
                     Text(
@@ -691,6 +681,20 @@ private fun EmailListRow(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(Modifier.width(6.dp))
+
+                IconButton(
+                    onClick = onToggleFlag,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = if (thread.isFlagged) Icons.Rounded.Star else Icons.Outlined.StarBorder,
+                        contentDescription = if (thread.isFlagged) "Unflag" else "Flag",
+                        tint = if (thread.isFlagged) Color(0xFFF4B400) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(21.dp)
                     )
                 }
             }
@@ -711,242 +715,207 @@ private fun ChickenDrawerContent(
     screenerCount: Int,
     snoozedCount: Int,
     newsletterCount: Int,
+    hiddenSidebarItems: Set<String>,
     onSelectFilter: (InboxFilter) -> Unit,
     onOpenScreener: () -> Unit,
     onAddAccount: () -> Unit,
     onOpenSettings: () -> Unit,
-    onTestNotification: () -> Unit
+    onTestNotification: () -> Unit,
+    onEditSidebar: () -> Unit
 ) {
+    fun isShown(item: SidebarItem): Boolean = item.name !in hiddenSidebarItems
+
     ModalDrawerSheet(modifier = Modifier.width(304.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 20.dp),
+                .padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             ChickenLogo(size = 44.dp)
             Spacer(Modifier.width(12.dp))
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Chicken",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Local-first text-style mail",
+                    text = "SMS-style emails",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            IconButton(onClick = onEditSidebar) {
+                Icon(
+                    imageVector = Icons.Outlined.Tune,
+                    contentDescription = "Edit sidebar",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
-        HorizontalDivider(modifier = Modifier.padding(bottom = 8.dp))
+        HorizontalDivider(modifier = Modifier.padding(bottom = 6.dp))
 
-        NavigationDrawerItem(
-            icon = { Icon(Icons.Outlined.AllInbox, contentDescription = null) },
-            label = { Text("All Inboxes", fontWeight = FontWeight.Medium) },
-            badge = { if (unreadCount > 0) Text("$unreadCount") },
-            selected = selectedFilter == InboxFilter.UnifiedInbox,
-            onClick = { onSelectFilter(InboxFilter.UnifiedInbox) },
-            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(bottom = 20.dp)
+        ) {
+            if (isShown(SidebarItem.ALL_INBOXES)) {
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Outlined.AllInbox, contentDescription = null) },
+                    label = { Text("All Inboxes", fontWeight = FontWeight.Medium) },
+                    badge = { if (unreadCount > 0) Text("$unreadCount") },
+                    selected = selectedFilter == InboxFilter.UnifiedInbox,
+                    onClick = { onSelectFilter(InboxFilter.UnifiedInbox) },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+            }
 
-        NavigationDrawerItem(
-            icon = { Icon(Icons.Outlined.VerifiedUser, contentDescription = null) },
-            label = { Text("Sender Screener") },
-            badge = { if (screenerCount > 0) Text("$screenerCount") },
-            selected = false,
-            onClick = onOpenScreener,
-            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-        )
+            if (isShown(SidebarItem.SCREENER)) {
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Outlined.VerifiedUser, contentDescription = null) },
+                    label = { Text("Sender Screener") },
+                    badge = { if (screenerCount > 0) Text("$screenerCount") },
+                    selected = false,
+                    onClick = onOpenScreener,
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+            }
 
-        NavigationDrawerItem(
-            icon = { Icon(Icons.Outlined.Newspaper, contentDescription = null) },
-            label = { Text("Newsletters & Feeds") },
-            badge = { if (newsletterCount > 0) Text("$newsletterCount") },
-            selected = selectedFilter == InboxFilter.Folder(MailFolder.NEWSLETTERS),
-            onClick = { onSelectFilter(InboxFilter.Folder(MailFolder.NEWSLETTERS)) },
-            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-        )
+            if (isShown(SidebarItem.NEWSLETTERS)) {
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Outlined.Newspaper, contentDescription = null) },
+                    label = { Text("Newsletters & Feeds") },
+                    badge = { if (newsletterCount > 0) Text("$newsletterCount") },
+                    selected = selectedFilter == InboxFilter.Folder(MailFolder.NEWSLETTERS),
+                    onClick = { onSelectFilter(InboxFilter.Folder(MailFolder.NEWSLETTERS)) },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+            }
 
-        NavigationDrawerItem(
-            icon = { Icon(Icons.Outlined.Schedule, contentDescription = null) },
-            label = { Text("Snoozed") },
-            badge = { if (snoozedCount > 0) Text("$snoozedCount") },
-            selected = selectedFilter == InboxFilter.Folder(MailFolder.SNOOZED),
-            onClick = { onSelectFilter(InboxFilter.Folder(MailFolder.SNOOZED)) },
-            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-        )
+            if (isShown(SidebarItem.SNOOZED)) {
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Outlined.Schedule, contentDescription = null) },
+                    label = { Text("Snoozed") },
+                    badge = { if (snoozedCount > 0) Text("$snoozedCount") },
+                    selected = selectedFilter == InboxFilter.Folder(MailFolder.SNOOZED),
+                    onClick = { onSelectFilter(InboxFilter.Folder(MailFolder.SNOOZED)) },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+            }
 
-        NavigationDrawerItem(
-            icon = { Icon(Icons.Rounded.Star, contentDescription = null) },
-            label = { Text("Flagged / Starred") },
-            selected = selectedFilter == InboxFilter.Flagged,
-            onClick = { onSelectFilter(InboxFilter.Flagged) },
-            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-        )
+            if (isShown(SidebarItem.FLAGGED)) {
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Rounded.Star, contentDescription = null) },
+                    label = { Text("Flagged / Starred") },
+                    selected = selectedFilter == InboxFilter.Flagged,
+                    onClick = { onSelectFilter(InboxFilter.Flagged) },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+            }
 
-        NavigationDrawerItem(
-            icon = { Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null) },
-            label = { Text("Sent") },
-            selected = selectedFilter == InboxFilter.Folder(MailFolder.SENT),
-            onClick = { onSelectFilter(InboxFilter.Folder(MailFolder.SENT)) },
-            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-        )
+            if (isShown(SidebarItem.SENT)) {
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null) },
+                    label = { Text("Sent") },
+                    selected = selectedFilter == InboxFilter.Folder(MailFolder.SENT),
+                    onClick = { onSelectFilter(InboxFilter.Folder(MailFolder.SENT)) },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+            }
 
-        NavigationDrawerItem(
-            icon = { Icon(Icons.Outlined.Archive, contentDescription = null) },
-            label = { Text("Archive") },
-            selected = selectedFilter == InboxFilter.Folder(MailFolder.ARCHIVE),
-            onClick = { onSelectFilter(InboxFilter.Folder(MailFolder.ARCHIVE)) },
-            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-        )
+            if (isShown(SidebarItem.ARCHIVE)) {
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Outlined.Archive, contentDescription = null) },
+                    label = { Text("Archive") },
+                    selected = selectedFilter == InboxFilter.Folder(MailFolder.ARCHIVE),
+                    onClick = { onSelectFilter(InboxFilter.Folder(MailFolder.ARCHIVE)) },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+            }
 
-        NavigationDrawerItem(
-            icon = { Icon(Icons.Outlined.Delete, contentDescription = null) },
-            label = { Text("Trash") },
-            selected = selectedFilter == InboxFilter.Folder(MailFolder.TRASH),
-            onClick = { onSelectFilter(InboxFilter.Folder(MailFolder.TRASH)) },
-            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-        )
+            if (isShown(SidebarItem.TRASH)) {
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Outlined.Delete, contentDescription = null) },
+                    label = { Text("Trash") },
+                    selected = selectedFilter == InboxFilter.Folder(MailFolder.TRASH),
+                    onClick = { onSelectFilter(InboxFilter.Folder(MailFolder.TRASH)) },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+            }
 
-        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            // Accounts section — always shown (cannot be hidden)
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
-        Text(
-            text = "ACCOUNTS",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp)
-        )
-
-        accounts.forEach { account ->
-            NavigationDrawerItem(
-                icon = {
-                    Box(
-                        modifier = Modifier
-                            .size(14.dp)
-                            .clip(CircleShape)
-                            .background(Color(account.colorHex))
-                    )
-                },
-                label = {
-                    Column {
-                        Text(account.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            account.emailAddress,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                },
-                selected = selectedFilter == InboxFilter.SingleAccount(account.id),
-                onClick = { onSelectFilter(InboxFilter.SingleAccount(account.id)) },
-                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+            Text(
+                text = "ACCOUNTS",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp)
             )
-        }
 
-        NavigationDrawerItem(
-            icon = { Icon(Icons.Outlined.PersonAdd, contentDescription = null) },
-            label = { Text("Add email account") },
-            selected = false,
-            onClick = onAddAccount,
-            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-        )
-
-        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-
-        NavigationDrawerItem(
-            icon = { Icon(Icons.Outlined.NotificationsActive, contentDescription = null) },
-            label = { Text("Test push notification") },
-            selected = false,
-            onClick = onTestNotification,
-            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-        )
-
-        NavigationDrawerItem(
-            icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
-            label = { Text("Settings") },
-            selected = false,
-            onClick = onOpenSettings,
-            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-        )
-    }
-}
-
-@Composable
-private fun AccountSwitcherDialog(
-    accounts: List<EmailAccount>,
-    onDismiss: () -> Unit,
-    onSelectAll: () -> Unit,
-    onSelectAccount: (String) -> Unit,
-    onAddAccount: () -> Unit,
-    onOpenSettings: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = { ChickenLogo(size = 48.dp) },
-        title = { Text("Chicken Accounts", fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onSelectAll)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Outlined.AllInbox, contentDescription = null)
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text("All Inboxes (Unified)", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "${accounts.count { it.enabled }} accounts combined",
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-                    }
-                }
-
-                accounts.forEach { account ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelectAccount(account.id) }
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        SenderAvatar(
-                            name = account.displayName,
-                            size = 36.dp,
-                            accountDotColor = Color(account.colorHex)
+            accounts.forEach { account ->
+                NavigationDrawerItem(
+                    icon = {
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .background(Color(account.colorHex))
                         )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(account.displayName, fontWeight = FontWeight.Medium)
+                    },
+                    label = {
+                        Column {
+                            Text(account.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
                                 account.emailAddress,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                    }
-                }
+                    },
+                    selected = selectedFilter == InboxFilter.SingleAccount(account.id),
+                    onClick = { onSelectFilter(InboxFilter.SingleAccount(account.id)) },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onAddAccount) { Text("Add account") }
-        },
-        dismissButton = {
-            TextButton(onClick = onOpenSettings) { Text("Settings") }
+
+            NavigationDrawerItem(
+                icon = { Icon(Icons.Outlined.PersonAdd, contentDescription = null) },
+                label = { Text("Add email account") },
+                selected = false,
+                onClick = onAddAccount,
+                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+            )
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+            if (isShown(SidebarItem.TEST_NOTIFICATION)) {
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Outlined.NotificationsActive, contentDescription = null) },
+                    label = { Text("Test push notification") },
+                    selected = false,
+                    onClick = onTestNotification,
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+            }
+
+            // Settings — always shown (cannot be hidden)
+            NavigationDrawerItem(
+                icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
+                label = { Text("Settings") },
+                selected = false,
+                onClick = onOpenSettings,
+                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+            )
         }
-    )
+    }
 }
 
 @Composable

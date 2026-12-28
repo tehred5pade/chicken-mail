@@ -25,7 +25,8 @@ import javax.mail.internet.MimeMessage
  * (via App Password), Outlook, Yahoo, iCloud, Fastmail, or any custom domain email.
  */
 class ImapSmtpClient(
-    private val credentialStore: CredentialStore
+    private val credentialStore: CredentialStore,
+    private val inlineImageDir: java.io.File? = null
 ) : EmailProviderClient {
 
     suspend fun testConnection(
@@ -115,13 +116,35 @@ class ImapSmtpClient(
                     val unsubInfo = com.chicken.mail.data.privacy.UnsubscribeClient.parseHeaders(unsubHeader, unsubPostHeader)
                     if (unsubInfo.hasUnsubscribe) threadUnsub[threadId] = unsubInfo
 
-                    val (rawBody, isHtml, attachments) = extractContent(msg)
-                    val sanitized = com.chicken.mail.data.privacy.EmailPrivacySanitizer.sanitizeHtmlAndText(
-                        rawBody = rawBody,
-                        isHtml = isHtml,
-                        stripTrackers = true
+                    val extracted = extractContent(msg, account.id)
+                    val htmlSanitized = if (extracted.htmlText.isNotBlank()) {
+                        com.chicken.mail.data.privacy.EmailPrivacySanitizer.sanitizeHtmlAndText(
+                            rawBody = extracted.htmlText,
+                            isHtml = true,
+                            stripTrackers = true
+                        )
+                    } else null
+
+                    val plainSanitized = if (extracted.plainText.isNotBlank()) {
+                        com.chicken.mail.data.privacy.EmailPrivacySanitizer.sanitizeHtmlAndText(
+                            rawBody = extracted.plainText,
+                            isHtml = false,
+                            stripTrackers = true
+                        )
+                    } else null
+
+                    val cleaned = if (plainSanitized != null) {
+                        EmailTextCleaner.cleanForChat(plainSanitized.sanitizedText, isHtml = false)
+                    } else {
+                        EmailTextCleaner.cleanForChat(htmlSanitized?.sanitizedText.orEmpty(), isHtml = true)
+                    }
+
+                    val trackersBlocked = maxOf(
+                        htmlSanitized?.blockedTrackersCount ?: 0,
+                        plainSanitized?.blockedTrackersCount ?: 0
                     )
-                    val cleaned = EmailTextCleaner.cleanForChat(sanitized.sanitizedText, isHtml = isHtml)
+                    val allImages = (extracted.inlineImageUris + (htmlSanitized?.blockedRemoteImageUrls ?: emptyList()))
+                        .distinct()
                     val pgp = com.chicken.mail.data.privacy.OpenPgpHelper.inspectBody(cleaned.chatBody)
 
                     val isRead = msg.flags.contains(Flags.Flag.SEEN)
@@ -139,14 +162,14 @@ class ImapSmtpClient(
                         senderEmail = senderEmail,
                         recipientEmails = toList,
                         subject = rawSubject,
-                        bodyPlain = cleaned.chatBody.ifBlank { "(Empty message)" },
+                        bodyPlain = cleaned.chatBody.ifBlank { if (allImages.isNotEmpty()) "" else "(Empty message)" },
                         bodyQuoted = cleaned.quotedSection,
                         timestamp = timestamp,
                         isFromMe = isFromMe,
                         isRead = isRead,
-                        attachmentNames = attachments.joinToString(", "),
-                        remoteImageUrls = sanitized.blockedRemoteImageUrls.joinToString("\n"),
-                        trackersBlockedCount = sanitized.blockedTrackersCount,
+                        attachmentNames = extracted.attachments.joinToString(", "),
+                        remoteImageUrls = allImages.joinToString("\n"),
+                        trackersBlockedCount = trackersBlocked,
                         isPgpEncrypted = pgp.isEncrypted,
                         isPgpSigned = pgp.isSigned
                     )
@@ -154,8 +177,8 @@ class ImapSmtpClient(
                     grouped.getOrPut(threadId) { mutableListOf() }.add(emailMessage)
                     if (!isRead) threadUnread[threadId] = true
                     if (isStarred) threadFlagged[threadId] = true
-                    if (attachments.isNotEmpty()) threadAttachments[threadId] = true
-                    threadTrackers[threadId] = (threadTrackers[threadId] ?: 0) + sanitized.blockedTrackersCount
+                    if (extracted.attachments.isNotEmpty()) threadAttachments[threadId] = true
+                    threadTrackers[threadId] = (threadTrackers[threadId] ?: 0) + trackersBlocked
                     if (pgp.isEncrypted || pgp.isSigned) threadPgp[threadId] = true
                 }
 
@@ -329,14 +352,55 @@ class ImapSmtpClient(
         }
     }
 
-    private fun extractContent(part: Part): Triple<String, Boolean, List<String>> {
+    private data class ExtractedMime(
+        val plainText: String,
+        val htmlText: String,
+        val attachments: List<String>,
+        val inlineImageUris: List<String>
+    )
+
+    private fun extractContent(part: Part, accountId: String): ExtractedMime {
         var plain = ""
         var html = ""
         val attachments = mutableListOf<String>()
+        val inlineImageUris = mutableListOf<String>()
 
         fun walk(p: Part) {
             val fileName = p.fileName
-            if (!fileName.isNullOrBlank()) attachments += fileName
+            val isImagePart = runCatching { p.isMimeType("image/*") }.getOrDefault(false)
+            val dir = inlineImageDir
+            if (isImagePart && dir != null) {
+                runCatching {
+                    dir.mkdirs()
+                    val bytes = p.inputStream.use { stream ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val r = stream.read(buf)
+                            if (r == -1) break
+                            total += r
+                            if (total > MAX_INLINE_IMAGE_BYTES) return@use null
+                            out.write(buf, 0, r)
+                        }
+                        out.toByteArray()
+                    }
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        val ext = fileName?.substringAfterLast('.', "img")
+                            ?.replace(Regex("[^a-zA-Z0-9]"), "")
+                            ?.take(5)
+                            ?.ifBlank { "img" } ?: "img"
+                        val hash = bytes.contentHashCode().toUInt()
+                        val outFile = java.io.File(dir, "${accountId}_$hash.$ext")
+                        if (!outFile.exists()) outFile.writeBytes(bytes)
+                        inlineImageUris += "file://${outFile.absolutePath}"
+                    }
+                }
+            }
+            if (!fileName.isNullOrBlank() && !isImagePart) {
+                attachments += fileName
+            }
+
             val content = runCatching { p.content }.getOrNull() ?: return
             when {
                 p.isMimeType("text/plain") && plain.isBlank() ->
@@ -351,12 +415,12 @@ class ImapSmtpClient(
             }
         }
         walk(part)
-        return if (plain.isNotBlank()) Triple(plain, false, attachments)
-        else Triple(html, true, attachments)
+        return ExtractedMime(plain, html, attachments, inlineImageUris)
     }
 
     companion object {
         private const val MAX_BODY_CHARS = 512 * 1024
+        private const val MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024
 
         fun sanitizeHeaderValue(value: String): String =
             value.replace(Regex("""[\r\n]+"""), " ").trim()

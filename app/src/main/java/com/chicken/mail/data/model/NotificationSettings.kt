@@ -165,6 +165,18 @@ enum class AiProvider(
     }
 }
 
+enum class SidebarItem(val label: String) {
+    ALL_INBOXES("All Inboxes"),
+    SCREENER("Sender Screener"),
+    NEWSLETTERS("Newsletters & Feeds"),
+    SNOOZED("Snoozed"),
+    FLAGGED("Flagged / Starred"),
+    SENT("Sent"),
+    ARCHIVE("Archive"),
+    TRASH("Trash"),
+    TEST_NOTIFICATION("Test push notification")
+}
+
 data class AppSettings(
     val pushNotificationsEnabled: Boolean = true,
     val refreshInterval: RefreshInterval = RefreshInterval.INSTANT_PUSH,
@@ -174,7 +186,8 @@ data class AppSettings(
     val collapseQuotedText: Boolean = true,
     val dynamicMaterialYouColor: Boolean = true,
     val amoledBlackDarkTheme: Boolean = false,
-    val blockRemoteImages: Boolean = true,
+    /** When false (default), images load automatically in emails. When true, images stay hidden unless approved per email or sender. */
+    val blockRemoteImages: Boolean = false,
     val stripTrackersAndPixels: Boolean = true,
     val senderScreenerEnabled: Boolean = false,
     val autoBundleNewsletters: Boolean = false,
@@ -187,7 +200,8 @@ data class AppSettings(
     val gmailOAuthClientId: String = "",
     val autoCheckUpdates: Boolean = true,
     val lastNotifiedUpdateTag: String = "",
-    val trustedImageSenders: Set<String> = emptySet()
+    val trustedImageSenders: Set<String> = emptySet(),
+    val hiddenSidebarItems: Set<String> = emptySet()
 ) {
     companion object {
         val DEFAULT_QUICK_RESPONSES = listOf(

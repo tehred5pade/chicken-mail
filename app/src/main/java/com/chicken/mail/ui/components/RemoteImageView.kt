@@ -2,6 +2,7 @@ package com.chicken.mail.ui.components
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.Base64
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -33,47 +34,74 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 /**
- * Memory-safe, security-bounded inline remote image loader for email bubbles:
- * - Only allows http(s) URLs
- * - Enforces 5 MB download cap and downsamples bitmaps to <= 1080px to prevent OOM
- * - Caches decoded bitmaps in a bounded 16 MB LruCache for smooth scrolling
+ * Memory-safe, security-bounded inline image loader for email bubbles:
+ * - Supports https://, http://, data:image/<type>;base64,..., and app-private inline MIME image files
+ * - Enforces 6 MB download cap and downsamples bitmaps to <= 1200px to prevent OOM
+ * - Caches decoded bitmaps in a bounded 20 MB LruCache for smooth scrolling
  */
 object RemoteImageCache {
-    private const val MAX_CACHE_KB = 16 * 1024 // 16 MB
-    private const val MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024 // 5 MB
-    private const val MAX_IMAGE_DIM = 1080
+    private const val MAX_CACHE_KB = 20 * 1024 // 20 MB
+    private const val MAX_DOWNLOAD_BYTES = 6 * 1024 * 1024 // 6 MB
+    private const val MAX_IMAGE_DIM = 1200
 
     private val cache = object : LruCache<String, Bitmap>(MAX_CACHE_KB) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
     }
 
-    suspend fun load(url: String): Bitmap? = withContext(Dispatchers.IO) {
-        val clean = url.trim()
-        if (!clean.startsWith("https://", true) && !clean.startsWith("http://", true)) {
-            return@withContext null
-        }
+    suspend fun load(source: String): Bitmap? = withContext(Dispatchers.IO) {
+        val clean = source.trim()
+        if (clean.isEmpty()) return@withContext null
 
         cache.get(clean)?.let { return@withContext it }
 
-        runCatching {
-            val req = Request.Builder()
-                .url(clean)
-                .header("User-Agent", "Chicken-Mail/0.3")
-                .get()
-                .build()
+        val decoded = when {
+            clean.startsWith("file://") -> loadLocalInlineFile(clean.removePrefix("file://"))
+            clean.startsWith("data:image/", ignoreCase = true) -> decodeDataUri(clean)
+            clean.startsWith("https://", true) || clean.startsWith("http://", true) -> loadRemoteUrl(clean)
+            else -> null
+        }
 
-            SharedHttpClient.instance.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching null
-                val body = resp.body ?: return@runCatching null
-                val bytes = readBoundedBytes(body.byteStream(), MAX_DOWNLOAD_BYTES) ?: return@runCatching null
-                decodeSampledBitmap(bytes, MAX_IMAGE_DIM)?.also { bmp ->
-                    cache.put(clean, bmp)
-                }
-            }
-        }.getOrNull()
+        if (decoded != null) {
+            cache.put(clean, decoded)
+        }
+        decoded
     }
+
+    private fun loadLocalInlineFile(path: String): Bitmap? = runCatching {
+        val file = File(path)
+        if (!file.exists() || !file.isFile || file.length() > MAX_DOWNLOAD_BYTES) return@runCatching null
+        decodeSampledBitmap(file.readBytes(), MAX_IMAGE_DIM)
+    }.getOrNull()
+
+    private fun decodeDataUri(dataUri: String): Bitmap? = runCatching {
+        val comma = dataUri.indexOf(',')
+        if (comma < 0) return@runCatching null
+        val meta = dataUri.substring(0, comma)
+        if (!meta.contains("base64", ignoreCase = true)) return@runCatching null
+        val raw = dataUri.substring(comma + 1)
+        val bytes = Base64.decode(raw, Base64.DEFAULT)
+        if (bytes.size > MAX_DOWNLOAD_BYTES) return@runCatching null
+        decodeSampledBitmap(bytes, MAX_IMAGE_DIM)
+    }.getOrNull()
+
+    private fun loadRemoteUrl(url: String): Bitmap? = runCatching {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+            .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+            .get()
+            .build()
+
+        SharedHttpClient.instance.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching null
+            val body = resp.body ?: return@runCatching null
+            val bytes = readBoundedBytes(body.byteStream(), MAX_DOWNLOAD_BYTES) ?: return@runCatching null
+            decodeSampledBitmap(bytes, MAX_IMAGE_DIM)
+        }
+    }.getOrNull()
 
     private fun readBoundedBytes(stream: java.io.InputStream, maxBytes: Int): ByteArray? {
         val out = ByteArrayOutputStream()
@@ -103,7 +131,7 @@ object RemoteImageCache {
 
         val decodeOpts = BitmapFactory.Options().apply {
             inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.RGB_565
+            inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
     }
@@ -144,12 +172,12 @@ fun InlineRemoteImage(
                     contentScale = ContentScale.FillWidth,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 60.dp, max = 320.dp)
+                        .heightIn(min = 60.dp, max = 360.dp)
                 )
             }
             failed -> {
                 Text(
-                    text = "Tap to open image in browser",
+                    text = if (url.startsWith("http", true)) "Tap to view image in browser" else "Unable to decode image",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(12.dp)

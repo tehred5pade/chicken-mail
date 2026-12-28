@@ -205,10 +205,10 @@ fun SettingsScreen(
                 )
                 HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
                 SettingToggleRow(
-                    title = "Always Load Images in Emails",
-                    subtitle = "Automatically display remote images inline (when off, you can load images per email or per sender)",
-                    checked = !settings.blockRemoteImages,
-                    onCheckedChange = { autoLoad -> viewModel.setBlockRemoteImages(!autoLoad) }
+                    title = "Hide images unless approved",
+                    subtitle = "Off by default (auto-view images). Turn on to hide email pictures until approved per email or sender.",
+                    checked = settings.blockRemoteImages,
+                    onCheckedChange = viewModel::setBlockRemoteImages
                 )
                 if (settings.trustedImageSenders.isNotEmpty()) {
                     Row(
@@ -578,7 +578,23 @@ fun SettingsScreen(
                 )
             }
 
-            // 9. App Updates (GitHub Releases)
+            // 9. About Chicken Mail — Sophia Tribute
+            SettingsSectionCard(title = "About Chicken Mail") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ChickenLogo(size = 48.dp)
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        text = "Made in loving memory of Sophia (– Late 2026), the absolute nicest Silkie hen. Pour out some scratch grains for a real one. Bawk in peace.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            // 10. App Updates (GitHub Releases)
             SettingsSectionCard(
                 title = "App Updates (GitHub)",
                 subtitle = "Current version: Chicken v${com.chicken.mail.BuildConfig.VERSION_NAME} · tehred5pade/chicken-mail"

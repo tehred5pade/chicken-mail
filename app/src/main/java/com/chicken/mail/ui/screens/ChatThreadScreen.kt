@@ -763,10 +763,16 @@ private fun ChatEmailBubble(
                     if (imageUrls.isNotEmpty() && remoteImagesAllowed) {
                         Spacer(Modifier.height(8.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            imageUrls.take(5).forEach { imgUrl ->
+                            imageUrls.take(12).forEach { imgUrl ->
                                 InlineRemoteImage(
                                     url = imgUrl,
-                                    onClick = { onOpenRemoteImageUrl(imgUrl) }
+                                    onClick = {
+                                        if (imgUrl.startsWith("https://", ignoreCase = true) ||
+                                            imgUrl.startsWith("http://", ignoreCase = true)
+                                        ) {
+                                            onOpenRemoteImageUrl(imgUrl)
+                                        }
+                                    }
                                 )
                             }
                         }

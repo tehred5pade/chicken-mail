@@ -157,16 +157,37 @@ class GmailApiClient(
                         val (senderName, senderEmail) = parseEmailAddress(fromRaw)
                         val toRaw = headers["to"].orEmpty()
 
-                        val (rawText, isHtml, attachments) = extractBodyAndAttachments(payload)
+                        val (plainText, htmlText, attachments) = extractBodyAndAttachments(payload)
                         if (attachments.isNotEmpty()) hasAttachments = true
-                        val sanitized = com.chicken.mail.data.privacy.EmailPrivacySanitizer.sanitizeHtmlAndText(
-                            rawBody = rawText.ifBlank { msgObj.optString("snippet") },
-                            isHtml = isHtml,
-                            stripTrackers = true
+                        val htmlSanitized = if (htmlText.isNotBlank()) {
+                            com.chicken.mail.data.privacy.EmailPrivacySanitizer.sanitizeHtmlAndText(
+                                rawBody = htmlText,
+                                isHtml = true,
+                                stripTrackers = true
+                            )
+                        } else null
+                        val plainSanitized = if (plainText.isNotBlank()) {
+                            com.chicken.mail.data.privacy.EmailPrivacySanitizer.sanitizeHtmlAndText(
+                                rawBody = plainText,
+                                isHtml = false,
+                                stripTrackers = true
+                            )
+                        } else null
+                        val cleaned = if (plainSanitized != null) {
+                            EmailTextCleaner.cleanForChat(plainSanitized.sanitizedText, isHtml = false)
+                        } else {
+                            EmailTextCleaner.cleanForChat(
+                                htmlSanitized?.sanitizedText.orEmpty().ifBlank { msgObj.optString("snippet") },
+                                isHtml = htmlSanitized != null
+                            )
+                        }
+                        val trackersBlocked = maxOf(
+                            htmlSanitized?.blockedTrackersCount ?: 0,
+                            plainSanitized?.blockedTrackersCount ?: 0
                         )
-                        val cleaned = EmailTextCleaner.cleanForChat(sanitized.sanitizedText, isHtml = isHtml)
+                        val imageUrls = htmlSanitized?.blockedRemoteImageUrls ?: emptyList()
                         val pgp = com.chicken.mail.data.privacy.OpenPgpHelper.inspectBody(cleaned.chatBody)
-                        threadTrackers += sanitized.blockedTrackersCount
+                        threadTrackers += trackersBlocked
                         if (pgp.isEncrypted || pgp.isSigned) threadHasPgp = true
 
                         val isFromMe = senderEmail.equals(account.emailAddress, ignoreCase = true) ||
@@ -187,8 +208,8 @@ class GmailApiClient(
                             isFromMe = isFromMe,
                             isRead = !labelIds.contains("UNREAD"),
                             attachmentNames = attachments.joinToString(", "),
-                            remoteImageUrls = sanitized.blockedRemoteImageUrls.joinToString("\n"),
-                            trackersBlockedCount = sanitized.blockedTrackersCount,
+                            remoteImageUrls = imageUrls.joinToString("\n"),
+                            trackersBlockedCount = trackersBlocked,
                             isPgpEncrypted = pgp.isEncrypted,
                             isPgpSigned = pgp.isSigned
                         )
@@ -353,7 +374,7 @@ class GmailApiClient(
         return map
     }
 
-    private fun extractBodyAndAttachments(payload: JSONObject): Triple<String, Boolean, List<String>> {
+    private fun extractBodyAndAttachments(payload: JSONObject): Triple<String, String, List<String>> {
         var plainText = ""
         var htmlText = ""
         val attachments = mutableListOf<String>()
@@ -384,11 +405,7 @@ class GmailApiClient(
         }
 
         walk(payload)
-        return if (plainText.isNotBlank()) {
-            Triple(plainText, false, attachments)
-        } else {
-            Triple(htmlText, true, attachments)
-        }
+        return Triple(plainText, htmlText, attachments)
     }
 
     private fun parseEmailAddress(raw: String): Pair<String, String> {

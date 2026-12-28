@@ -74,7 +74,10 @@ class ChickenApp : Application() {
                 }
             }
         )
-        val imapClient = ImapSmtpClient(credentialStore)
+        val imapClient = ImapSmtpClient(
+            credentialStore = credentialStore,
+            inlineImageDir = java.io.File(filesDir, "inline_images")
+        )
 
         mailRepository = MailRepository(
             dao = database.emailDao(),

@@ -29,7 +29,7 @@ class SettingsRepository(private val context: Context) {
         val COLLAPSE_QUOTED_TEXT = booleanPreferencesKey("collapse_quoted_text")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val AMOLED_BLACK = booleanPreferencesKey("amoled_black")
-        val BLOCK_REMOTE_IMAGES = booleanPreferencesKey("block_remote_images")
+        val HIDE_IMAGES_UNLESS_APPROVED = booleanPreferencesKey("hide_images_unless_approved")
         val STRIP_TRACKERS = booleanPreferencesKey("strip_trackers")
         val SENDER_SCREENER = booleanPreferencesKey("sender_screener")
         val AUTO_BUNDLE_NEWSLETTERS = booleanPreferencesKey("auto_bundle_newsletters")
@@ -43,6 +43,7 @@ class SettingsRepository(private val context: Context) {
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val LAST_NOTIFIED_UPDATE_TAG = stringPreferencesKey("last_notified_update_tag")
         val TRUSTED_IMAGE_SENDERS = stringSetPreferencesKey("trusted_image_senders")
+        val HIDDEN_SIDEBAR_ITEMS = stringSetPreferencesKey("hidden_sidebar_items")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -62,7 +63,7 @@ class SettingsRepository(private val context: Context) {
             collapseQuotedText = prefs[Keys.COLLAPSE_QUOTED_TEXT] ?: true,
             dynamicMaterialYouColor = prefs[Keys.DYNAMIC_COLOR] ?: true,
             amoledBlackDarkTheme = prefs[Keys.AMOLED_BLACK] ?: false,
-            blockRemoteImages = prefs[Keys.BLOCK_REMOTE_IMAGES] ?: true,
+            blockRemoteImages = prefs[Keys.HIDE_IMAGES_UNLESS_APPROVED] ?: false,
             stripTrackersAndPixels = prefs[Keys.STRIP_TRACKERS] ?: true,
             senderScreenerEnabled = prefs[Keys.SENDER_SCREENER] ?: false,
             autoBundleNewsletters = prefs[Keys.AUTO_BUNDLE_NEWSLETTERS] ?: false,
@@ -75,7 +76,8 @@ class SettingsRepository(private val context: Context) {
             gmailOAuthClientId = prefs[Keys.GMAIL_OAUTH_CLIENT_ID] ?: "",
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             lastNotifiedUpdateTag = prefs[Keys.LAST_NOTIFIED_UPDATE_TAG] ?: "",
-            trustedImageSenders = prefs[Keys.TRUSTED_IMAGE_SENDERS] ?: emptySet()
+            trustedImageSenders = prefs[Keys.TRUSTED_IMAGE_SENDERS] ?: emptySet(),
+            hiddenSidebarItems = prefs[Keys.HIDDEN_SIDEBAR_ITEMS] ?: emptySet()
         )
     }
 
@@ -121,7 +123,7 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setBlockRemoteImages(enabled: Boolean) {
-        context.settingsDataStore.edit { it[Keys.BLOCK_REMOTE_IMAGES] = enabled }
+        context.settingsDataStore.edit { it[Keys.HIDE_IMAGES_UNLESS_APPROVED] = enabled }
     }
 
     suspend fun setStripTrackers(enabled: Boolean) {
@@ -183,6 +185,13 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun clearTrustedImageSenders() {
         context.settingsDataStore.edit { it[Keys.TRUSTED_IMAGE_SENDERS] = emptySet() }
+    }
+
+    suspend fun setSidebarItemHidden(itemName: String, hidden: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[Keys.HIDDEN_SIDEBAR_ITEMS] ?: emptySet()
+            prefs[Keys.HIDDEN_SIDEBAR_ITEMS] = if (hidden) current + itemName else current - itemName
+        }
     }
 
     companion object {

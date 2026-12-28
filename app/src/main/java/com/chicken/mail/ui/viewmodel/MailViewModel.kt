@@ -534,6 +534,12 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setSidebarItemVisible(item: com.chicken.mail.data.model.SidebarItem, visible: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setSidebarItemHidden(item.name, hidden = !visible)
+        }
+    }
+
     fun checkForUpdates(manual: Boolean, openDialogIfFound: Boolean = manual) {
         if (_updateUiState.value.isChecking || _updateUiState.value.isDownloading) return
         viewModelScope.launch {

@@ -76,4 +76,32 @@ class PrivacyAndIntelligenceTest {
         assertTrue(insights.actionItems.isNotEmpty())
         assertTrue(insights.summaryBullets.isNotEmpty())
     }
+
+    @Test
+    fun decodesHtmlEntitiesProtocolRelativeAndDataImageUrlsWithoutBlockingCdnPhotos() {
+        val html = """
+            <div>
+              <img
+                alt="Signed CDN Photo"
+                src="https://d3k81ch9hvuctc.cloudfront.net/company/abc/images/photo.jpg?sig=1&amp;size=large&amp;utm_source=email"
+                width="600"
+              />
+              <img src="//cdn.example.org/banner.png?v=2&#38;w=800" />
+              <img src="data:image/png;base64,iVBORw0KGgo=" />
+              <img src="https://sendgrid.net/wf/open?upn=secret" />
+            </div>
+        """.trimIndent()
+
+        val result = EmailPrivacySanitizer.sanitizeHtmlAndText(html, isHtml = true, stripTrackers = true)
+
+        assertEquals(
+            listOf(
+                "https://d3k81ch9hvuctc.cloudfront.net/company/abc/images/photo.jpg?sig=1&size=large",
+                "https://cdn.example.org/banner.png?v=2&w=800",
+                "data:image/png;base64,iVBORw0KGgo="
+            ),
+            result.blockedRemoteImageUrls
+        )
+        assertTrue(result.blockedTrackersCount >= 1)
+    }
 }
