@@ -115,6 +115,47 @@ object EmailPrivacySanitizer {
     }
 
     /**
+     * Produces a safe HTML document fragment for Chicken's Original Email View (Gmail-style):
+     * - Strips executable content (<script>, <iframe>, <object>, <embed>, on*= handlers, javascript: URIs)
+     * - Strips 1x1 spy pixels & known open-tracking beacons when [stripTrackers] is enabled
+     * - Preserves original tables, typography, colors, links, and legitimate images
+     */
+    fun sanitizeHtmlForOriginalView(
+        rawHtml: String,
+        stripTrackers: Boolean = true
+    ): String {
+        if (rawHtml.isBlank()) return ""
+        var cleaned = rawHtml
+            .replace(Regex("""<script\b[^>]*>.*?</script>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
+            .replace(Regex("""<iframe\b[^>]*>.*?</iframe>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
+            .replace(Regex("""<(object|embed|applet|base|meta)\b[^>]*>""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""javascript\s*:""", RegexOption.IGNORE_CASE), "blocked:")
+
+        cleaned = IMG_TAG_REGEX.replace(cleaned) { match ->
+            val tag = match.value
+            val srcMatch = SRC_ATTR_REGEX.find(tag)
+            val rawSrc = (srcMatch?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+                ?: srcMatch?.groupValues?.getOrNull(2)?.takeIf { it.isNotBlank() }
+                ?: srcMatch?.groupValues?.getOrNull(3))
+                ?.trim()
+                .orEmpty()
+            val decodedSrc = normalizeImageUrl(rawSrc)
+            val lowerSrc = decodedSrc.lowercase()
+            val isTinyPixel = TINY_DIM_REGEX.containsMatchIn(tag) || HIDDEN_STYLE_REGEX.containsMatchIn(tag)
+            val isKnownTracker = TRACKER_URL_PATTERNS.any { lowerSrc.contains(it) }
+
+            when {
+                decodedSrc.isBlank() -> ""
+                stripTrackers && (isTinyPixel || isKnownTracker) -> ""
+                rawSrc.startsWith("//") -> tag.replace(rawSrc, decodedSrc)
+                else -> tag
+            }
+        }
+        return cleaned
+    }
+
+    /**
      * Decodes HTML entities inside `src` attributes (especially `&amp;` -> `&`) and upgrades
      * protocol-relative URLs (`//cdn.example.com/pic.jpg` -> `https://cdn.example.com/pic.jpg`).
      */

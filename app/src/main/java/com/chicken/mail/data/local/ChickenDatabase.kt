@@ -56,7 +56,7 @@ class ChickenConverters {
         ScreenedSender::class,
         ScheduledMessage::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 @TypeConverters(ChickenConverters::class)
@@ -109,6 +109,12 @@ abstract class ChickenDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE email_messages ADD COLUMN bodyHtml TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): ChickenDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -116,7 +122,7 @@ abstract class ChickenDatabase : RoomDatabase() {
                     ChickenDatabase::class.java,
                     "chicken_mail.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

@@ -33,6 +33,8 @@ data class EmailMessage(
     val bodyPlain: String,
     /** Preserved quoted reply history or signature, expandable on demand. */
     val bodyQuoted: String = "",
+    /** Original sanitized HTML body for viewing the email in normal Gmail-style mode. */
+    val bodyHtml: String = "",
     val timestamp: Long,
     val isFromMe: Boolean = false,
     val isRead: Boolean = false,

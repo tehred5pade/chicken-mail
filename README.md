@@ -5,9 +5,9 @@
 ## Features
 ### Messaging & Unified Inbox
 - **Black Silkie Chicken Icon**: Custom adaptive, round, and Android 13+ monochrome launcher & status bar icons.
-- **Text-Message Thread Layout**: Incoming & outgoing chat bubbles, date divider pills, automatic HTML/signature/quoted-reply cleanup with an expandable **"Show quoted email"** toggle, and an SMS-style bottom reply bar.
-- **Unified Multi-Account Inbox**: Combine Gmail, Outlook/Hotmail, Yahoo, iCloud, Fastmail, and custom IMAP/SMTP addresses into one chronological **All Inboxes** list with color-coded account indicators so you never accidentally reply from the wrong address.
-- **Material 3 & True AMOLED Black (`#000000`)**: Pair Material You dynamic color with a pitch-black OLED dark mode toggle.
+- **Text-Message Thread Layout & Original Email View**: Incoming & outgoing chat bubbles with swipe-right (newer) / swipe-left (older) navigation, plus a one-tap toggle to view any email in its **Original Gmail-style HTML layout**.
+- **Unified Multi-Account Inbox**: Combine Gmail, Outlook/Hotmail, Yahoo, iCloud, Fastmail, and custom IMAP/SMTP addresses into one chronological **All Inboxes** list with color-coded account indicators, fast parallel/incremental refresh, and instant search with **+100 / +500 / +1,000** older-email backfill.
+- **Material 3, True AMOLED Black (`#000000`), & Black Launch Screen**: Pair Material You dynamic color with a pitch-black OLED dark mode toggle and a clean pure-black splash launch screen.
 
 ### Privacy & Security
 - **Local-First Architecture**: Connects directly from your device to IMAP/SMTP (or Gmail API) with zero third-party mail cloud proxy.
@@ -31,7 +31,7 @@
 - **Built-in GitHub Auto-Updater**: Automatically checks `tehred5pade/chicken-mail` releases on startup and daily in the background, then downloads and launches Android's installer in-app with one tap.
 
 ## Quick Setup (Android APK)
-1. Download **[Chicken-v0.3.2.apk](https://github.com/tehred5pade/chicken-mail/raw/apk-releases/Chicken-v0.3.2.apk)** (or visit the [Releases](https://github.com/tehred5pade/chicken-mail/releases) page) and install it on Android 8.0+.
+1. Download **[Chicken-v0.3.3.apk](https://github.com/tehred5pade/chicken-mail/raw/apk-releases/Chicken-v0.3.3.apk)** (or visit the [Releases](https://github.com/tehred5pade/chicken-mail/releases) page) and install it on Android 8.0+.
 2. Tap **Connect your first email**.
 3. **For Gmail** (no Google Cloud setup required):
    - Leave **Gmail (App Password)** selected (`imap.gmail.com:993` / `smtp.gmail.com:465`).

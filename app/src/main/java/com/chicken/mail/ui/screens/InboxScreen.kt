@@ -50,9 +50,11 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -125,6 +127,9 @@ fun InboxScreen(
     val screenerCount by viewModel.screenerCount.collectAsStateWithLifecycle()
     val snoozedCount by viewModel.snoozedCount.collectAsStateWithLifecycle()
     val newsletterCount by viewModel.newsletterCount.collectAsStateWithLifecycle()
+    val totalLoadedMessages by viewModel.totalLoadedMessages.collectAsStateWithLifecycle()
+    val isLoadingOlderEmails by viewModel.isLoadingOlderEmails.collectAsStateWithLifecycle()
+    val loadingOlderTargetCount by viewModel.loadingOlderTargetCount.collectAsStateWithLifecycle()
     val pendingUndo by viewModel.pendingUndoSend.collectAsStateWithLifecycle()
     val updateState by viewModel.updateUiState.collectAsStateWithLifecycle()
 
@@ -306,7 +311,7 @@ fun InboxScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (threads.isEmpty()) {
+                if (threads.isEmpty() && searchQuery.isBlank()) {
                     EmptyInboxState(
                         hasAccounts = accounts.isNotEmpty(),
                         filterLabel = filterDisplayTitle(filter, accounts),
@@ -327,18 +332,39 @@ fun InboxScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = filterDisplayTitle(filter, accounts).uppercase(),
+                                    text = if (searchQuery.isNotBlank()) {
+                                        "SEARCH RESULTS (${threads.size})"
+                                    } else {
+                                        filterDisplayTitle(filter, accounts).uppercase()
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontWeight = FontWeight.SemiBold
                                 )
-                                if (filter == InboxFilter.UnifiedInbox && unreadCount > 0) {
+                                if (searchQuery.isNotBlank()) {
+                                    Text(
+                                        text = "$totalLoadedMessages emails loaded",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else if (filter == InboxFilter.UnifiedInbox && unreadCount > 0) {
                                     Text(
                                         text = "$unreadCount unread",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                 }
+                            }
+                        }
+
+                        if (threads.isEmpty() && searchQuery.isNotBlank()) {
+                            item(key = "search_no_local_matches") {
+                                Text(
+                                    text = "No matches for \"${searchQuery.trim()}\" in the $totalLoadedMessages loaded emails yet.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                                )
                             }
                         }
 
@@ -358,6 +384,17 @@ fun InboxScreen(
                                 onSwipeRight = { executeSwipeAction(settings.swipeRightAction, item) },
                                 onSwipeLeft = { executeSwipeAction(settings.swipeLeftAction, item) }
                             )
+                        }
+
+                        if (searchQuery.isNotBlank() && accounts.isNotEmpty()) {
+                            item(key = "search_load_more") {
+                                SearchLoadMoreCard(
+                                    loadedCount = totalLoadedMessages,
+                                    isLoading = isLoadingOlderEmails,
+                                    loadingTargetCount = loadingOlderTargetCount,
+                                    onLoadMore = { count -> viewModel.loadMoreOlderEmails(count) }
+                                )
+                            }
                         }
                     }
                 }
@@ -684,18 +721,19 @@ private fun EmailListRow(
                     )
                 }
 
-                Spacer(Modifier.width(6.dp))
-
-                IconButton(
-                    onClick = onToggleFlag,
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        imageVector = if (thread.isFlagged) Icons.Rounded.Star else Icons.Outlined.StarBorder,
-                        contentDescription = if (thread.isFlagged) "Unflag" else "Flag",
-                        tint = if (thread.isFlagged) Color(0xFFF4B400) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(21.dp)
-                    )
+                if (thread.isFlagged) {
+                    Spacer(Modifier.width(6.dp))
+                    IconButton(
+                        onClick = onToggleFlag,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Star,
+                            contentDescription = "Starred",
+                            tint = Color(0xFFF4B400),
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
                 }
             }
 
@@ -703,6 +741,79 @@ private fun EmailListRow(
                 thickness = 0.5.dp,
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
             )
+        }
+    }
+}
+
+@Composable
+private fun SearchLoadMoreCard(
+    loadedCount: Int,
+    isLoading: Boolean,
+    loadingTargetCount: Int?,
+    onLoadMore: (Int) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Search deeper in your mailbox",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = if (isLoading) {
+                    "Loading up to ${loadingTargetCount ?: 100} older emails from your account(s)…"
+                } else {
+                    "Currently searching $loadedCount loaded emails. Load more older emails from the server:"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (isLoading) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Text(
+                        text = "Syncing older emails… results update live",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(100, 500, 1000).forEach { count ->
+                        FilledTonalButton(
+                            onClick = { onLoadMore(count) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = "+${if (count == 1000) "1,000" else count}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

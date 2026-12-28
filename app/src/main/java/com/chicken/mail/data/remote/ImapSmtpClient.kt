@@ -6,6 +6,8 @@ import com.chicken.mail.data.model.EmailMessage
 import com.chicken.mail.data.model.EmailThread
 import com.chicken.mail.data.model.MailFolder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.util.Properties
 import javax.mail.Authenticator
@@ -52,181 +54,338 @@ class ImapSmtpClient(
         }
     }
 
-    override suspend fun syncRecentMail(account: EmailAccount, maxThreads: Int): SyncResult =
-        withContext(Dispatchers.IO) {
-            val password = credentialStore.getPassword(account.id)
-                ?: return@withContext SyncResult(
-                    emptyList(),
-                    emptyList(),
-                    "Missing password for ${account.emailAddress}."
-                )
+    override suspend fun syncRecentMail(
+        account: EmailAccount,
+        maxThreads: Int,
+        skipMessageIds: Set<String>,
+        offsetFromNewest: Int,
+        pageToken: String?
+    ): SyncResult = withContext(Dispatchers.IO) {
+        val password = credentialStore.getPassword(account.id)
+            ?: return@withContext SyncResult(
+                emptyList(),
+                emptyList(),
+                "Missing password for ${account.emailAddress}."
+            )
 
-            try {
+        try {
+            val props = buildImapProps(account.imapHost, account.imapPort, account.useSsl)
+            val session = Session.getInstance(props)
+            val store = session.getStore(if (account.useSsl) "imaps" else "imap")
+            store.connect(account.imapHost, account.imapPort, account.emailAddress, password)
+
+            val inbox = store.getFolder("INBOX")
+            inbox.open(Folder.READ_ONLY)
+
+            val total = inbox.messageCount
+            if (total == 0) {
+                inbox.close(false)
+                store.close()
+                return@withContext SyncResult(emptyList(), emptyList(), totalServerMessages = 0, hasMoreOnServer = false)
+            }
+
+            val end = (total - offsetFromNewest).coerceAtLeast(0)
+            if (end < 1) {
+                inbox.close(false)
+                store.close()
+                return@withContext SyncResult(emptyList(), emptyList(), totalServerMessages = total, hasMoreOnServer = false)
+            }
+
+            val start = (end - maxThreads + 1).coerceAtLeast(1)
+            val hasMore = start > 1
+            val fetched = inbox.getMessages(start, end)
+
+            // Single IMAP round-trip for envelopes, flags, and key headers (no BODYSTRUCTURE overhead yet)
+            val headerFp = javax.mail.FetchProfile().apply {
+                add(javax.mail.FetchProfile.Item.ENVELOPE)
+                add(javax.mail.FetchProfile.Item.FLAGS)
+                add("Message-ID")
+                add("List-Unsubscribe")
+                add("List-Unsubscribe-Post")
+            }
+            inbox.fetch(fetched, headerFp)
+
+            val flagUpdates = mutableListOf<MessageFlagUpdate>()
+            val missingMessageNumbers = mutableListOf<Int>()
+            val missingMessagesOnPrimary = mutableListOf<Message>()
+
+            for (msg in fetched) {
+                val rawSubject = msg.subject?.trim().orEmpty().ifBlank { "(No subject)" }
+                val normalizedKey = normalizeSubjectKey(rawSubject)
+                val threadId = "${account.id}_${normalizedKey.hashCode().toUInt()}"
+                val isRead = msg.flags.contains(Flags.Flag.SEEN)
+                val isStarred = msg.flags.contains(Flags.Flag.FLAGGED)
+                val timestamp = msg.sentDate?.time ?: msg.receivedDate?.time ?: System.currentTimeMillis()
+                val remoteId = msg.getHeader("Message-ID")?.firstOrNull()?.takeIf { it.isNotBlank() }
+                    ?: "${msg.messageNumber}_$timestamp"
+                val messageId = "${account.id}_${remoteId.hashCode().toUInt()}"
+
+                if (messageId in skipMessageIds) {
+                    // Already synced locally — skip slow MIME body download and only refresh flags!
+                    flagUpdates += MessageFlagUpdate(
+                        threadId = threadId,
+                        messageId = messageId,
+                        isRead = isRead,
+                        isFlagged = isStarred
+                    )
+                } else {
+                    missingMessageNumbers += msg.messageNumber
+                    missingMessagesOnPrimary += msg
+                }
+            }
+
+            // Fast path: nothing new to download!
+            if (missingMessageNumbers.isEmpty()) {
+                inbox.close(false)
+                store.close()
+                return@withContext SyncResult(
+                    threads = emptyList(),
+                    messages = emptyList(),
+                    flagUpdates = flagUpdates,
+                    totalServerMessages = total,
+                    hasMoreOnServer = hasMore
+                )
+            }
+
+            val isBulkBackfill = maxThreads >= 80
+            val parsedItems: List<ParsedImapMessage> = if (missingMessageNumbers.size >= 40) {
+                // Close primary folder and fetch missing bodies across up to 3 parallel IMAP connections
+                inbox.close(false)
+                store.close()
+                fetchMessageBodiesInParallel(
+                    account = account,
+                    password = password,
+                    messageNumbers = missingMessageNumbers,
+                    skipDiskImages = isBulkBackfill
+                )
+            } else {
+                // Prefetch CONTENT_INFO only for the uncached messages, then parse on the open connection
+                val contentFp = javax.mail.FetchProfile().apply {
+                    add(javax.mail.FetchProfile.Item.CONTENT_INFO)
+                }
+                inbox.fetch(missingMessagesOnPrimary.toTypedArray(), contentFp)
+                val list = missingMessagesOnPrimary.mapNotNull { msg ->
+                    runCatching { parseImapMessage(msg, account, skipDiskImages = isBulkBackfill) }.getOrNull()
+                }
+                inbox.close(false)
+                store.close()
+                list
+            }
+
+            val (threads, allMessages) = buildThreadsFromParsed(account, parsedItems)
+            SyncResult(
+                threads = threads,
+                messages = allMessages,
+                flagUpdates = flagUpdates,
+                totalServerMessages = total,
+                hasMoreOnServer = hasMore
+            )
+        } catch (e: Exception) {
+            SyncResult(emptyList(), emptyList(), "IMAP sync failed: ${e.localizedMessage}")
+        }
+    }
+
+    private data class ParsedImapMessage(
+        val message: EmailMessage,
+        val isStarred: Boolean,
+        val hasAttachments: Boolean,
+        val unsubInfo: com.chicken.mail.data.privacy.UnsubscribeInfo
+    )
+
+    private suspend fun fetchMessageBodiesInParallel(
+        account: EmailAccount,
+        password: String,
+        messageNumbers: List<Int>,
+        skipDiskImages: Boolean
+    ): List<ParsedImapMessage> = coroutineScope {
+        val workerCount = 3
+        val chunkSize = ((messageNumbers.size + workerCount - 1) / workerCount).coerceAtLeast(1)
+        val chunks = messageNumbers.chunked(chunkSize)
+        chunks.map { chunk ->
+            async(Dispatchers.IO) {
                 val props = buildImapProps(account.imapHost, account.imapPort, account.useSsl)
                 val session = Session.getInstance(props)
                 val store = session.getStore(if (account.useSsl) "imaps" else "imap")
-                store.connect(account.imapHost, account.imapPort, account.emailAddress, password)
-
-                val inbox = store.getFolder("INBOX")
-                inbox.open(Folder.READ_ONLY)
-
-                val total = inbox.messageCount
-                if (total == 0) {
-                    inbox.close(false)
-                    store.close()
-                    return@withContext SyncResult(emptyList(), emptyList())
-                }
-
-                val start = (total - maxThreads + 1).coerceAtLeast(1)
-                val fetched = inbox.getMessages(start, total)
-                // Batch-fetch envelopes and flags in a single IMAP round-trip for efficiency
-                val fp = javax.mail.FetchProfile().apply {
-                    add(javax.mail.FetchProfile.Item.ENVELOPE)
-                    add(javax.mail.FetchProfile.Item.FLAGS)
-                    add(javax.mail.FetchProfile.Item.CONTENT_INFO)
-                    add("List-Unsubscribe")
-                    add("List-Unsubscribe-Post")
-                }
-                inbox.fetch(fetched, fp)
-
-                // Group messages into conversational threads by normalized subject
-                val grouped = linkedMapOf<String, MutableList<EmailMessage>>()
-                val threadFlagged = mutableMapOf<String, Boolean>()
-                val threadUnread = mutableMapOf<String, Boolean>()
-                val threadAttachments = mutableMapOf<String, Boolean>()
-                val threadUnsub = mutableMapOf<String, com.chicken.mail.data.privacy.UnsubscribeInfo>()
-                val threadTrackers = mutableMapOf<String, Int>()
-                val threadPgp = mutableMapOf<String, Boolean>()
-
-                for (msg in fetched) {
-                    val rawSubject = msg.subject?.trim().orEmpty().ifBlank { "(No subject)" }
-                    val normalizedKey = normalizeSubjectKey(rawSubject)
-                    val threadId = "${account.id}_${normalizedKey.hashCode().toUInt()}"
-                    val fromAddr = (msg.from?.firstOrNull() as? InternetAddress)
-                    val senderEmail = fromAddr?.address ?: "unknown@sender"
-                    val senderName = fromAddr?.personal?.takeIf { it.isNotBlank() }
-                        ?: senderEmail.substringBefore("@")
-                    val toList = msg.getRecipients(Message.RecipientType.TO)
-                        ?.filterIsInstance<InternetAddress>()
-                        ?.joinToString(", ") { it.address }
-                        .orEmpty()
-
-                    val unsubHeader = msg.getHeader("List-Unsubscribe")?.firstOrNull()
-                    val unsubPostHeader = msg.getHeader("List-Unsubscribe-Post")?.firstOrNull()
-                    val unsubInfo = com.chicken.mail.data.privacy.UnsubscribeClient.parseHeaders(unsubHeader, unsubPostHeader)
-                    if (unsubInfo.hasUnsubscribe) threadUnsub[threadId] = unsubInfo
-
-                    val extracted = extractContent(msg, account.id)
-                    val htmlSanitized = if (extracted.htmlText.isNotBlank()) {
-                        com.chicken.mail.data.privacy.EmailPrivacySanitizer.sanitizeHtmlAndText(
-                            rawBody = extracted.htmlText,
-                            isHtml = true,
-                            stripTrackers = true
-                        )
-                    } else null
-
-                    val plainSanitized = if (extracted.plainText.isNotBlank()) {
-                        com.chicken.mail.data.privacy.EmailPrivacySanitizer.sanitizeHtmlAndText(
-                            rawBody = extracted.plainText,
-                            isHtml = false,
-                            stripTrackers = true
-                        )
-                    } else null
-
-                    val cleaned = if (plainSanitized != null) {
-                        EmailTextCleaner.cleanForChat(plainSanitized.sanitizedText, isHtml = false)
-                    } else {
-                        EmailTextCleaner.cleanForChat(htmlSanitized?.sanitizedText.orEmpty(), isHtml = true)
+                val results = mutableListOf<ParsedImapMessage>()
+                try {
+                    store.connect(account.imapHost, account.imapPort, account.emailAddress, password)
+                    val folder = store.getFolder("INBOX")
+                    folder.open(Folder.READ_ONLY)
+                    val msgs = folder.getMessages(chunk.toIntArray())
+                    val fp = javax.mail.FetchProfile().apply {
+                        add(javax.mail.FetchProfile.Item.ENVELOPE)
+                        add(javax.mail.FetchProfile.Item.FLAGS)
+                        add(javax.mail.FetchProfile.Item.CONTENT_INFO)
+                        add("Message-ID")
+                        add("List-Unsubscribe")
+                        add("List-Unsubscribe-Post")
                     }
-
-                    val trackersBlocked = maxOf(
-                        htmlSanitized?.blockedTrackersCount ?: 0,
-                        plainSanitized?.blockedTrackersCount ?: 0
-                    )
-                    val allImages = (extracted.inlineImageUris + (htmlSanitized?.blockedRemoteImageUrls ?: emptyList()))
-                        .distinct()
-                    val pgp = com.chicken.mail.data.privacy.OpenPgpHelper.inspectBody(cleaned.chatBody)
-
-                    val isRead = msg.flags.contains(Flags.Flag.SEEN)
-                    val isStarred = msg.flags.contains(Flags.Flag.FLAGGED)
-                    val timestamp = msg.sentDate?.time ?: msg.receivedDate?.time ?: System.currentTimeMillis()
-                    val remoteId = (msg as? MimeMessage)?.messageID ?: "${msg.messageNumber}_$timestamp"
-                    val isFromMe = senderEmail.equals(account.emailAddress, ignoreCase = true)
-
-                    val emailMessage = EmailMessage(
-                        id = "${account.id}_${remoteId.hashCode().toUInt()}",
-                        threadId = threadId,
-                        accountId = account.id,
-                        remoteMessageId = remoteId,
-                        senderName = if (isFromMe) account.displayName else senderName,
-                        senderEmail = senderEmail,
-                        recipientEmails = toList,
-                        subject = rawSubject,
-                        bodyPlain = cleaned.chatBody.ifBlank { if (allImages.isNotEmpty()) "" else "(Empty message)" },
-                        bodyQuoted = cleaned.quotedSection,
-                        timestamp = timestamp,
-                        isFromMe = isFromMe,
-                        isRead = isRead,
-                        attachmentNames = extracted.attachments.joinToString(", "),
-                        remoteImageUrls = allImages.joinToString("\n"),
-                        trackersBlockedCount = trackersBlocked,
-                        isPgpEncrypted = pgp.isEncrypted,
-                        isPgpSigned = pgp.isSigned
-                    )
-
-                    grouped.getOrPut(threadId) { mutableListOf() }.add(emailMessage)
-                    if (!isRead) threadUnread[threadId] = true
-                    if (isStarred) threadFlagged[threadId] = true
-                    if (extracted.attachments.isNotEmpty()) threadAttachments[threadId] = true
-                    threadTrackers[threadId] = (threadTrackers[threadId] ?: 0) + trackersBlocked
-                    if (pgp.isEncrypted || pgp.isSigned) threadPgp[threadId] = true
+                    folder.fetch(msgs, fp)
+                    for (m in msgs) {
+                        runCatching { parseImapMessage(m, account, skipDiskImages) }
+                            .getOrNull()
+                            ?.let { results += it }
+                    }
+                    folder.close(false)
+                } finally {
+                    if (store.isConnected) runCatching { store.close() }
                 }
+                results
+            }
+        }.flatMap { it.await() }
+    }
 
-                inbox.close(false)
-                store.close()
+    private fun parseImapMessage(
+        msg: Message,
+        account: EmailAccount,
+        skipDiskImages: Boolean
+    ): ParsedImapMessage {
+        val rawSubject = msg.subject?.trim().orEmpty().ifBlank { "(No subject)" }
+        val normalizedKey = normalizeSubjectKey(rawSubject)
+        val threadId = "${account.id}_${normalizedKey.hashCode().toUInt()}"
+        val fromAddr = (msg.from?.firstOrNull() as? InternetAddress)
+        val senderEmail = fromAddr?.address ?: "unknown@sender"
+        val senderName = fromAddr?.personal?.takeIf { it.isNotBlank() }
+            ?: senderEmail.substringBefore("@")
+        val toList = msg.getRecipients(Message.RecipientType.TO)
+            ?.filterIsInstance<InternetAddress>()
+            ?.joinToString(", ") { it.address }
+            .orEmpty()
 
-                val threads = mutableListOf<EmailThread>()
-                val allMessages = mutableListOf<EmailMessage>()
+        val unsubHeader = msg.getHeader("List-Unsubscribe")?.firstOrNull()
+        val unsubPostHeader = msg.getHeader("List-Unsubscribe-Post")?.firstOrNull()
+        val unsubInfo = com.chicken.mail.data.privacy.UnsubscribeClient.parseHeaders(unsubHeader, unsubPostHeader)
 
-                grouped.forEach { (threadId, msgs) ->
-                    msgs.sortBy { it.timestamp }
-                    val latest = msgs.last()
-                    val primaryExternal = msgs.lastOrNull { !it.isFromMe } ?: latest
-                    val participants = msgs.map { if (it.isFromMe) "Me" else it.senderName }
-                        .distinct()
-                        .joinToString(", ")
-                    val unsub = threadUnsub[threadId]
+        val extracted = extractContent(msg, account.id, skipDiskImages = skipDiskImages)
+        val htmlSanitized = if (extracted.htmlText.isNotBlank()) {
+            com.chicken.mail.data.privacy.EmailPrivacySanitizer.sanitizeHtmlAndText(
+                rawBody = extracted.htmlText,
+                isHtml = true,
+                stripTrackers = true
+            )
+        } else null
 
-                    threads += EmailThread(
-                        id = threadId,
-                        accountId = account.id,
-                        remoteThreadId = latest.remoteMessageId,
-                        subject = msgs.first().subject.removePrefix("Re: ").removePrefix("RE: "),
-                        snippet = latest.bodyPlain.replace("\n", " ").take(140),
-                        primarySenderName = primaryExternal.senderName,
-                        primarySenderEmail = primaryExternal.senderEmail,
-                        participantsSummary = participants,
-                        latestTimestamp = latest.timestamp,
-                        isUnread = threadUnread[threadId] == true,
-                        isFlagged = threadFlagged[threadId] == true,
-                        folder = MailFolder.INBOX,
-                        messageCount = msgs.size,
-                        hasAttachments = threadAttachments[threadId] == true,
-                        unsubscribeUrl = unsub?.httpUrl.orEmpty(),
-                        unsubscribeMailto = unsub?.mailtoAddress.orEmpty(),
-                        unsubscribeOneClick = unsub?.supportsOneClickPost == true,
-                        isNewsletter = unsub?.hasUnsubscribe == true,
-                        trackersBlockedCount = threadTrackers[threadId] ?: 0,
-                        hasPgpEncryption = threadPgp[threadId] == true
-                    )
-                    allMessages += msgs
-                }
+        val plainSanitized = if (extracted.plainText.isNotBlank()) {
+            com.chicken.mail.data.privacy.EmailPrivacySanitizer.sanitizeHtmlAndText(
+                rawBody = extracted.plainText,
+                isHtml = false,
+                stripTrackers = true
+            )
+        } else null
 
-                SyncResult(threads, allMessages)
-            } catch (e: Exception) {
-                SyncResult(emptyList(), emptyList(), "IMAP sync failed: ${e.localizedMessage}")
+        val cleaned = if (plainSanitized != null) {
+            EmailTextCleaner.cleanForChat(plainSanitized.sanitizedText, isHtml = false)
+        } else {
+            EmailTextCleaner.cleanForChat(htmlSanitized?.sanitizedText.orEmpty(), isHtml = true)
+        }
+
+        // Preserve sanitized original HTML (resolving small inline cid: images as data URIs)
+        var safeOriginalHtml = if (extracted.htmlText.isNotBlank()) {
+            com.chicken.mail.data.privacy.EmailPrivacySanitizer.sanitizeHtmlForOriginalView(
+                rawHtml = extracted.htmlText,
+                stripTrackers = true
+            )
+        } else ""
+        if (safeOriginalHtml.isNotBlank() && extracted.cidDataUris.isNotEmpty()) {
+            extracted.cidDataUris.forEach { (cid, dataUri) ->
+                safeOriginalHtml = safeOriginalHtml.replace("cid:$cid", dataUri, ignoreCase = true)
             }
         }
+        safeOriginalHtml = safeOriginalHtml.take(MAX_STORED_HTML_CHARS)
+
+        val trackersBlocked = maxOf(
+            htmlSanitized?.blockedTrackersCount ?: 0,
+            plainSanitized?.blockedTrackersCount ?: 0
+        )
+        val allImages = (extracted.inlineImageUris + (htmlSanitized?.blockedRemoteImageUrls ?: emptyList()))
+            .distinct()
+        val pgp = com.chicken.mail.data.privacy.OpenPgpHelper.inspectBody(cleaned.chatBody)
+
+        val isRead = msg.flags.contains(Flags.Flag.SEEN)
+        val isStarred = msg.flags.contains(Flags.Flag.FLAGGED)
+        val timestamp = msg.sentDate?.time ?: msg.receivedDate?.time ?: System.currentTimeMillis()
+        val remoteId = msg.getHeader("Message-ID")?.firstOrNull()?.takeIf { it.isNotBlank() }
+            ?: (msg as? MimeMessage)?.messageID
+            ?: "${msg.messageNumber}_$timestamp"
+        val isFromMe = senderEmail.equals(account.emailAddress, ignoreCase = true)
+
+        val emailMessage = EmailMessage(
+            id = "${account.id}_${remoteId.hashCode().toUInt()}",
+            threadId = threadId,
+            accountId = account.id,
+            remoteMessageId = remoteId,
+            senderName = if (isFromMe) account.displayName else senderName,
+            senderEmail = senderEmail,
+            recipientEmails = toList,
+            subject = rawSubject,
+            bodyPlain = cleaned.chatBody.ifBlank { if (allImages.isNotEmpty()) "" else "(Empty message)" },
+            bodyQuoted = cleaned.quotedSection,
+            bodyHtml = safeOriginalHtml,
+            timestamp = timestamp,
+            isFromMe = isFromMe,
+            isRead = isRead,
+            attachmentNames = extracted.attachments.joinToString(", "),
+            remoteImageUrls = allImages.joinToString("\n"),
+            trackersBlockedCount = trackersBlocked,
+            isPgpEncrypted = pgp.isEncrypted,
+            isPgpSigned = pgp.isSigned
+        )
+        return ParsedImapMessage(
+            message = emailMessage,
+            isStarred = isStarred,
+            hasAttachments = extracted.attachments.isNotEmpty(),
+            unsubInfo = unsubInfo
+        )
+    }
+
+    private fun buildThreadsFromParsed(
+        account: EmailAccount,
+        parsedItems: List<ParsedImapMessage>
+    ): Pair<List<EmailThread>, List<EmailMessage>> {
+        val grouped = linkedMapOf<String, MutableList<ParsedImapMessage>>()
+        for (item in parsedItems) {
+            grouped.getOrPut(item.message.threadId) { mutableListOf() }.add(item)
+        }
+
+        val threads = mutableListOf<EmailThread>()
+        val allMessages = mutableListOf<EmailMessage>()
+
+        grouped.forEach { (threadId, items) ->
+            items.sortBy { it.message.timestamp }
+            val msgs = items.map { it.message }
+            val latest = msgs.last()
+            val primaryExternal = msgs.lastOrNull { !it.isFromMe } ?: latest
+            val participants = msgs.map { if (it.isFromMe) "Me" else it.senderName }
+                .distinct()
+                .joinToString(", ")
+            val unsub = items.lastOrNull { it.unsubInfo.hasUnsubscribe }?.unsubInfo
+
+            threads += EmailThread(
+                id = threadId,
+                accountId = account.id,
+                remoteThreadId = latest.remoteMessageId,
+                subject = msgs.first().subject.removePrefix("Re: ").removePrefix("RE: "),
+                snippet = latest.bodyPlain.replace("\n", " ").take(140),
+                primarySenderName = primaryExternal.senderName,
+                primarySenderEmail = primaryExternal.senderEmail,
+                participantsSummary = participants,
+                latestTimestamp = latest.timestamp,
+                isUnread = msgs.any { !it.isRead },
+                isFlagged = items.any { it.isStarred },
+                folder = MailFolder.INBOX,
+                messageCount = msgs.size,
+                hasAttachments = items.any { it.hasAttachments },
+                unsubscribeUrl = unsub?.httpUrl.orEmpty(),
+                unsubscribeMailto = unsub?.mailtoAddress.orEmpty(),
+                unsubscribeOneClick = unsub?.supportsOneClickPost == true,
+                isNewsletter = unsub?.hasUnsubscribe == true,
+                trackersBlockedCount = msgs.sumOf { it.trackersBlockedCount },
+                hasPgpEncryption = msgs.any { it.isPgpEncrypted || it.isPgpSigned }
+            )
+            allMessages += msgs
+        }
+        return threads to allMessages
+    }
 
     override suspend fun sendReply(
         account: EmailAccount,
@@ -342,8 +501,13 @@ class ImapSmtpClient(
         put("mail.store.protocol", proto)
         put("mail.$proto.host", host)
         put("mail.$proto.port", port.toString())
-        put("mail.$proto.connectiontimeout", "15000")
-        put("mail.$proto.timeout", "20000")
+        put("mail.$proto.connectiontimeout", "10000")
+        put("mail.$proto.timeout", "15000")
+        put("mail.$proto.fetchsize", "1048576")
+        put("mail.$proto.partialfetch", "true")
+        put("mail.$proto.peek", "true")
+        put("mail.$proto.connectionpoolsize", "4")
+        put("mail.$proto.connectionpooltimeout", "60000")
         put("mail.$proto.ssl.checkserveridentity", "true")
         put("mail.$proto.ssl.protocols", "TLSv1.2 TLSv1.3")
         if (!useSsl) {
@@ -356,20 +520,26 @@ class ImapSmtpClient(
         val plainText: String,
         val htmlText: String,
         val attachments: List<String>,
-        val inlineImageUris: List<String>
+        val inlineImageUris: List<String>,
+        val cidDataUris: Map<String, String>
     )
 
-    private fun extractContent(part: Part, accountId: String): ExtractedMime {
+    private fun extractContent(
+        part: Part,
+        accountId: String,
+        skipDiskImages: Boolean = false
+    ): ExtractedMime {
         var plain = ""
         var html = ""
         val attachments = mutableListOf<String>()
         val inlineImageUris = mutableListOf<String>()
+        val cidDataUris = mutableMapOf<String, String>()
 
         fun walk(p: Part) {
             val fileName = p.fileName
             val isImagePart = runCatching { p.isMimeType("image/*") }.getOrDefault(false)
             val dir = inlineImageDir
-            if (isImagePart && dir != null) {
+            if (isImagePart && dir != null && !skipDiskImages) {
                 runCatching {
                     dir.mkdirs()
                     val bytes = p.inputStream.use { stream ->
@@ -394,6 +564,16 @@ class ImapSmtpClient(
                         val outFile = java.io.File(dir, "${accountId}_$hash.$ext")
                         if (!outFile.exists()) outFile.writeBytes(bytes)
                         inlineImageUris += "file://${outFile.absolutePath}"
+
+                        val rawCid = runCatching { p.getHeader("Content-ID")?.firstOrNull() }.getOrNull()
+                            ?.trim()?.removePrefix("<")?.removeSuffix(">")
+                        if (!rawCid.isNullOrBlank() && bytes.size <= MAX_CID_DATA_URI_BYTES) {
+                            val mimeSubtype = runCatching {
+                                p.contentType.substringBefore(';').trim().lowercase()
+                            }.getOrDefault("image/jpeg")
+                            val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                            cidDataUris[rawCid] = "data:$mimeSubtype;base64,$b64"
+                        }
                     }
                 }
             }
@@ -415,12 +595,14 @@ class ImapSmtpClient(
             }
         }
         walk(part)
-        return ExtractedMime(plain, html, attachments, inlineImageUris)
+        return ExtractedMime(plain, html, attachments, inlineImageUris, cidDataUris)
     }
 
     companion object {
         private const val MAX_BODY_CHARS = 512 * 1024
+        private const val MAX_STORED_HTML_CHARS = 256 * 1024
         private const val MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024
+        private const val MAX_CID_DATA_URI_BYTES = 512 * 1024
 
         fun sanitizeHeaderValue(value: String): String =
             value.replace(Regex("""[\r\n]+"""), " ").trim()

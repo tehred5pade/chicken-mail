@@ -19,6 +19,8 @@ import com.chicken.mail.data.privacy.UnsubscribeClient
 import com.chicken.mail.data.remote.GmailApiClient
 import com.chicken.mail.data.remote.ImapSmtpClient
 import com.chicken.mail.notifications.ChickenNotificationManager
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.util.UUID
@@ -47,6 +49,11 @@ class MailRepository(
     fun observeSnoozedCount(): Flow<Int> = dao.observeSnoozedCount()
 
     fun observeNewsletterCount(): Flow<Int> = dao.observeNewsletterCount()
+
+    fun observeTotalLoadedMessageCount(): Flow<Int> = dao.observeTotalLoadedMessageCount()
+
+    private val imapOffsetByAccount = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val gmailNextPageByAccount = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     fun observeUnifiedInbox(folder: MailFolder): Flow<List<ThreadWithAccount>> =
         dao.observeUnifiedThreadsByFolder(folder).map { list -> list.map { it.toModel() } }
@@ -136,6 +143,8 @@ class MailRepository(
 
     suspend fun removeAccount(accountId: String) {
         credentialStore.clearAccount(accountId)
+        imapOffsetByAccount.remove(accountId)
+        gmailNextPageByAccount.remove(accountId)
         dao.deleteAccount(accountId)
         onInboxChanged()
     }
@@ -149,55 +158,139 @@ class MailRepository(
         dao.updateAccount(account.copy(notificationsEnabled = enabled))
     }
 
-    suspend fun syncAllAccounts(notifyNewMail: Boolean = true): SyncSummary {
+    suspend fun syncAllAccounts(notifyNewMail: Boolean = true): SyncSummary = coroutineScope {
         val accounts = dao.getEnabledAccounts()
         val settings = settingsRepository.getCurrentSettings()
-        var totalNew = 0
-        val errors = mutableListOf<String>()
 
-        for (account in accounts) {
-            val client = when (account.providerType) {
-                ProviderType.GMAIL_OAUTH -> gmailApiClient
-                ProviderType.IMAP_SMTP -> imapSmtpClient
-                ProviderType.DEMO -> continue
+        val perAccountResults = accounts.map { account ->
+            async {
+                syncSingleAccount(account, settings, notifyNewMail)
             }
+        }.map { it.await() }
 
-            val existingIds = dao.getExistingMessageIds(account.id).toSet()
-            val result = client.syncRecentMail(account)
-            if (result.error != null) {
-                errors += "${account.emailAddress}: ${result.error}"
-                continue
-            }
+        val totalNew = perAccountResults.sumOf { it.newMessageCount }
+        val errors = perAccountResults.flatMap { it.errors }
+        onInboxChanged()
+        SyncSummary(totalNew, errors)
+    }
 
-            val routedThreads = result.threads.map { incoming ->
-                routeIncomingThread(incoming, settings.senderScreenerEnabled, settings.autoBundleNewsletters)
-            }
+    private suspend fun syncSingleAccount(
+        account: EmailAccount,
+        settings: com.chicken.mail.data.model.AppSettings,
+        notifyNewMail: Boolean
+    ): SyncSummary {
+        val client = when (account.providerType) {
+            ProviderType.GMAIL_OAUTH -> gmailApiClient
+            ProviderType.IMAP_SMTP -> imapSmtpClient
+            ProviderType.DEMO -> return SyncSummary(0)
+        }
 
-            if (routedThreads.isNotEmpty()) dao.upsertThreads(routedThreads)
-            if (result.messages.isNotEmpty()) dao.upsertMessages(result.messages)
-            dao.updateLastSync(account.id, System.currentTimeMillis())
+        val existingIds = dao.getExistingMessageIds(account.id).toSet()
+        val cachedIds = dao.getCachedMessageIds(account.id).toSet()
+        val result = client.syncRecentMail(
+            account = account,
+            maxThreads = 25,
+            skipMessageIds = cachedIds,
+            offsetFromNewest = 0
+        )
+        if (result.error != null) {
+            return SyncSummary(0, listOf("${account.emailAddress}: ${result.error}"))
+        }
 
-            val brandNewIncoming = result.messages.filter { msg ->
-                msg.id !in existingIds && !msg.isFromMe && !msg.isRead
-            }
-            totalNew += brandNewIncoming.size
+        if (!result.nextPageToken.isNullOrBlank() && !gmailNextPageByAccount.containsKey(account.id)) {
+            gmailNextPageByAccount[account.id] = result.nextPageToken
+        }
 
-            if (notifyNewMail && settings.pushNotificationsEnabled && account.notificationsEnabled) {
-                for (msg in brandNewIncoming.take(5)) {
-                    val thread = routedThreads.firstOrNull { it.id == msg.threadId } ?: continue
-                    // Don't interrupt user with notifications for blocked or screened-out senders
-                    if (thread.folder == MailFolder.TRASH || thread.folder == MailFolder.SCREENER) continue
-                    notificationManager.showIncomingEmailNotification(
-                        account = account,
-                        thread = thread,
-                        message = msg,
-                        settings = settings
-                    )
-                }
+        // Fast-path flag refresh for cached messages without re-downloading MIME bodies
+        if (result.flagUpdates.isNotEmpty()) {
+            val byThread = result.flagUpdates.groupBy { it.threadId }
+            byThread.forEach { (threadId, updates) ->
+                val anyUnread = updates.any { !it.isRead }
+                val anyFlagged = updates.any { it.isFlagged }
+                dao.updateThreadFlags(threadId, isUnread = anyUnread, isFlagged = anyFlagged)
+                updates.forEach { u -> dao.setSingleMessageRead(u.messageId, u.isRead) }
             }
         }
+
+        val routedThreads = result.threads.map { incoming ->
+            routeIncomingThread(incoming, settings.senderScreenerEnabled, settings.autoBundleNewsletters)
+        }
+
+        if (routedThreads.isNotEmpty()) dao.upsertThreads(routedThreads)
+        if (result.messages.isNotEmpty()) dao.upsertMessages(result.messages)
+        dao.updateLastSync(account.id, System.currentTimeMillis())
+
+        val brandNewIncoming = result.messages.filter { msg ->
+            msg.id !in existingIds && !msg.isFromMe && !msg.isRead
+        }
+
+        if (notifyNewMail && settings.pushNotificationsEnabled && account.notificationsEnabled) {
+            for (msg in brandNewIncoming.take(5)) {
+                val thread = routedThreads.firstOrNull { it.id == msg.threadId } ?: continue
+                if (thread.folder == MailFolder.TRASH || thread.folder == MailFolder.SCREENER) continue
+                notificationManager.showIncomingEmailNotification(
+                    account = account,
+                    thread = thread,
+                    message = msg,
+                    settings = settings
+                )
+            }
+        }
+        return SyncSummary(brandNewIncoming.size)
+    }
+
+    /**
+     * Loads an additional [additionalCount] (e.g. 100, 500, or 1000) older emails per enabled account
+     * so search and history cover deeper mail without slowing down normal refreshes.
+     */
+    suspend fun loadOlderEmails(additionalCount: Int): SyncSummary = coroutineScope {
+        val accounts = dao.getEnabledAccounts()
+        val settings = settingsRepository.getCurrentSettings()
+
+        val results = accounts.map { account ->
+            async {
+                val client = when (account.providerType) {
+                    ProviderType.GMAIL_OAUTH -> gmailApiClient
+                    ProviderType.IMAP_SMTP -> imapSmtpClient
+                    ProviderType.DEMO -> return@async SyncSummary(0)
+                }
+
+                val existingIds = dao.getExistingMessageIds(account.id).toSet()
+                val loadedCount = dao.getLoadedMessageCountForAccount(account.id)
+                val currentOffset = imapOffsetByAccount[account.id] ?: loadedCount.coerceAtLeast(25)
+                val pageToken = gmailNextPageByAccount[account.id]
+
+                val res = client.syncRecentMail(
+                    account = account,
+                    maxThreads = additionalCount,
+                    skipMessageIds = existingIds,
+                    offsetFromNewest = currentOffset,
+                    pageToken = pageToken
+                )
+                if (res.error != null) {
+                    return@async SyncSummary(0, listOf("${account.emailAddress}: ${res.error}"))
+                }
+
+                imapOffsetByAccount[account.id] = currentOffset + additionalCount
+                if (!res.nextPageToken.isNullOrBlank()) {
+                    gmailNextPageByAccount[account.id] = res.nextPageToken
+                }
+
+                val routedThreads = res.threads.map { incoming ->
+                    routeIncomingThread(incoming, settings.senderScreenerEnabled, settings.autoBundleNewsletters)
+                }
+                if (routedThreads.isNotEmpty()) dao.upsertThreads(routedThreads)
+                if (res.messages.isNotEmpty()) dao.upsertMessages(res.messages)
+
+                val newlyAdded = res.messages.count { it.id !in existingIds }
+                SyncSummary(newlyAdded)
+            }
+        }.map { it.await() }
+
+        val totalAdded = results.sumOf { it.newMessageCount }
+        val errors = results.flatMap { it.errors }
         onInboxChanged()
-        return SyncSummary(totalNew, errors)
+        SyncSummary(totalAdded, errors)
     }
 
     private suspend fun routeIncomingThread(

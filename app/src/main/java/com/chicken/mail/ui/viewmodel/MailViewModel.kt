@@ -74,6 +74,12 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
+    private val _isLoadingOlderEmails = MutableStateFlow(false)
+    val isLoadingOlderEmails: StateFlow<Boolean> = _isLoadingOlderEmails.asStateFlow()
+
+    private val _loadingOlderTargetCount = MutableStateFlow<Int?>(null)
+    val loadingOlderTargetCount: StateFlow<Int?> = _loadingOlderTargetCount.asStateFlow()
+
     private val _pendingUndoSend = MutableStateFlow<PendingUndoSend?>(null)
     val pendingUndoSend: StateFlow<PendingUndoSend?> = _pendingUndoSend.asStateFlow()
     private var undoSendJob: Job? = null
@@ -109,6 +115,9 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val newsletterCount: StateFlow<Int> = repo.observeNewsletterCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val totalLoadedMessages: StateFlow<Int> = repo.observeTotalLoadedMessageCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val screenerThreads: StateFlow<List<ThreadWithAccount>> = repo.observeUnifiedInbox(MailFolder.SCREENER)
@@ -163,6 +172,26 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
                 _snackbarEvents.emit(msg)
             } finally {
                 _isRefreshing.value = false
+            }
+        }
+    }
+
+    fun loadMoreOlderEmails(count: Int) {
+        if (_isLoadingOlderEmails.value) return
+        viewModelScope.launch {
+            _isLoadingOlderEmails.value = true
+            _loadingOlderTargetCount.value = count
+            try {
+                val summary = repo.loadOlderEmails(count)
+                val msg = when {
+                    summary.errors.isNotEmpty() -> summary.errors.first()
+                    summary.newMessageCount > 0 -> "Loaded ${summary.newMessageCount} older email(s)"
+                    else -> "All available older emails are already loaded"
+                }
+                _snackbarEvents.emit(msg)
+            } finally {
+                _isLoadingOlderEmails.value = false
+                _loadingOlderTargetCount.value = null
             }
         }
     }

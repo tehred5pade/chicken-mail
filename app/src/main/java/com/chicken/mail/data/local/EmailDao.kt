@@ -121,7 +121,11 @@ interface EmailDao {
                OR t.snippet LIKE '%' || :query || '%'
                OR t.primarySenderName LIKE '%' || :query || '%'
                OR t.primarySenderEmail LIKE '%' || :query || '%'
-               OR a.emailAddress LIKE '%' || :query || '%')
+               OR a.emailAddress LIKE '%' || :query || '%'
+               OR EXISTS (
+                   SELECT 1 FROM email_messages m
+                   WHERE m.threadId = t.id AND m.bodyPlain LIKE '%' || :query || '%'
+               ))
         ORDER BY t.latestTimestamp DESC
         """
     )
@@ -153,6 +157,12 @@ interface EmailDao {
     @Query("SELECT COUNT(*) FROM email_threads WHERE folder = 'NEWSLETTERS'")
     fun observeNewsletterCount(): Flow<Int>
 
+    @Query("SELECT COUNT(*) FROM email_messages")
+    fun observeTotalLoadedMessageCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM email_messages WHERE accountId = :accountId")
+    suspend fun getLoadedMessageCountForAccount(accountId: String): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertThread(thread: EmailThread)
 
@@ -164,6 +174,9 @@ interface EmailDao {
 
     @Query("UPDATE email_threads SET isFlagged = :isFlagged WHERE id = :threadId")
     suspend fun setThreadFlagged(threadId: String, isFlagged: Boolean)
+
+    @Query("UPDATE email_threads SET isUnread = :isUnread, isFlagged = :isFlagged WHERE id = :threadId")
+    suspend fun updateThreadFlags(threadId: String, isUnread: Boolean, isFlagged: Boolean)
 
     @Query("UPDATE email_threads SET folder = :folder, snoozedUntilEpochMs = 0 WHERE id = :threadId")
     suspend fun setThreadFolder(threadId: String, folder: MailFolder)
@@ -190,6 +203,9 @@ interface EmailDao {
     @Query("SELECT id FROM email_messages WHERE accountId = :accountId")
     suspend fun getExistingMessageIds(accountId: String): List<String>
 
+    @Query("SELECT id FROM email_messages WHERE accountId = :accountId AND (bodyHtml != '' OR bodyPlain != '')")
+    suspend fun getCachedMessageIds(accountId: String): List<String>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMessage(message: EmailMessage)
 
@@ -198,6 +214,9 @@ interface EmailDao {
 
     @Query("UPDATE email_messages SET isRead = :isRead WHERE threadId = :threadId")
     suspend fun setMessagesRead(threadId: String, isRead: Boolean)
+
+    @Query("UPDATE email_messages SET isRead = :isRead WHERE id = :messageId")
+    suspend fun setSingleMessageRead(messageId: String, isRead: Boolean)
 
     // --- Sender Screener ---
     @Query("SELECT * FROM screened_senders ORDER BY updatedAtEpochMs DESC")

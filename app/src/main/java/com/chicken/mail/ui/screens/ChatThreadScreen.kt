@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,11 +36,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ScheduleSend
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Article
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Schedule
@@ -85,6 +89,7 @@ import com.chicken.mail.data.model.EmailMessage
 import com.chicken.mail.data.privacy.OpenPgpHelper
 import com.chicken.mail.ui.components.AccountBadgePill
 import com.chicken.mail.ui.components.InlineRemoteImage
+import com.chicken.mail.ui.components.OriginalEmailThreadView
 import com.chicken.mail.ui.components.SenderAvatar
 import com.chicken.mail.ui.components.TimePresetDialog
 import com.chicken.mail.ui.components.UndoSendBanner
@@ -92,10 +97,65 @@ import com.chicken.mail.ui.components.formatBubbleTime
 import com.chicken.mail.ui.components.formatChatDateHeader
 import com.chicken.mail.ui.viewmodel.MailViewModel
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Swipe-navigable thread viewer:
+ * - Ordered newest-first (matching the Inbox list):
+ *   - Swipe RIGHT -> next newer email (page - 1)
+ *   - Swipe LEFT  -> previous older email (page + 1)
+ * - Supports toggling between Chicken's SMS-style Chat View and Original Gmail-style Email View.
+ */
 @Composable
 fun ChatThreadScreen(
     threadId: String,
+    viewModel: MailViewModel,
+    onNavigateBack: () -> Unit
+) {
+    val allThreads by viewModel.threads.collectAsStateWithLifecycle()
+
+    // Snapshot the ordered list of thread IDs at open time so marking read doesn't shift pages mid-swipe
+    val pagerThreadIds = remember(threadId) {
+        val currentIds = allThreads.map { it.thread.id }
+        if (threadId in currentIds) currentIds else listOf(threadId)
+    }
+    val initialPage = remember(threadId, pagerThreadIds) {
+        pagerThreadIds.indexOf(threadId).coerceAtLeast(0)
+    }
+    val pagerState = rememberPagerState(
+        initialPage = initialPage,
+        pageCount = { pagerThreadIds.size }
+    )
+
+    // Automatically mark newly swiped-to email as read
+    LaunchedEffect(pagerState.currentPage, pagerThreadIds) {
+        val activeId = pagerThreadIds.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
+        val activeItem = allThreads.firstOrNull { it.thread.id == activeId }
+        if (activeItem?.thread?.isUnread == true) {
+            viewModel.markThreadRead(activeId, isRead = true)
+        }
+    }
+
+    HorizontalPager(
+        state = pagerState,
+        key = { page -> pagerThreadIds[page] },
+        modifier = Modifier.fillMaxSize()
+    ) { page ->
+        val pageThreadId = pagerThreadIds[page]
+        ChatThreadPage(
+            threadId = pageThreadId,
+            pageIndex = page,
+            totalPages = pagerThreadIds.size,
+            viewModel = viewModel,
+            onNavigateBack = onNavigateBack
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChatThreadPage(
+    threadId: String,
+    pageIndex: Int,
+    totalPages: Int,
     viewModel: MailViewModel,
     onNavigateBack: () -> Unit
 ) {
@@ -108,13 +168,14 @@ fun ChatThreadScreen(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val pendingUndo by viewModel.pendingUndoSend.collectAsStateWithLifecycle()
 
-    var draftReply by remember { mutableStateOf("") }
-    var showHeaderDetails by remember { mutableStateOf(false) }
+    var draftReply by remember(threadId) { mutableStateOf("") }
+    var showHeaderDetails by remember(threadId) { mutableStateOf(false) }
+    var showOriginalEmailView by remember(threadId) { mutableStateOf(false) }
     var loadImagesForThisEmail by remember(threadId) { mutableStateOf(false) }
-    var showSnoozeDialog by remember { mutableStateOf(false) }
-    var showScheduleReplyDialog by remember { mutableStateOf(false) }
+    var showSnoozeDialog by remember(threadId) { mutableStateOf(false) }
+    var showScheduleReplyDialog by remember(threadId) { mutableStateOf(false) }
 
-    var isAnalyzing by remember { mutableStateOf(false) }
+    var isAnalyzing by remember(threadId) { mutableStateOf(false) }
     var insights by remember(threadId) { mutableStateOf<ThreadInsights?>(null) }
 
     val listState = rememberLazyListState()
@@ -124,14 +185,18 @@ fun ChatThreadScreen(
         thread.primarySenderEmail.lowercase() in settings.trustedImageSenders
     val allowRemoteImages = !settings.blockRemoteImages || senderTrustedForImages || loadImagesForThisEmail
 
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
+    LaunchedEffect(messages.size, showOriginalEmailView) {
+        if (!showOriginalEmailView && messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.lastIndex)
         }
     }
 
     fun openExternalUrl(url: String) {
         val uri = Uri.parse(url)
+        if (url.startsWith("mailto:", ignoreCase = true)) {
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+            return
+        }
         runCatching {
             CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context, uri)
         }.onFailure {
@@ -177,8 +242,9 @@ fun ChatThreadScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 if (threadInfo != null) {
+                                    val posLabel = if (totalPages > 1) " · ${pageIndex + 1}/$totalPages" else ""
                                     Text(
-                                        text = "via ${threadInfo!!.accountEmail}",
+                                        text = "via ${threadInfo!!.accountEmail}$posLabel",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -190,6 +256,17 @@ fun ChatThreadScreen(
                     },
                     actions = {
                         if (thread != null) {
+                            // Toggle Original Email View (Gmail-style) vs Chat View
+                            IconButton(
+                                onClick = { showOriginalEmailView = !showOriginalEmailView }
+                            ) {
+                                Icon(
+                                    imageVector = if (showOriginalEmailView) Icons.Outlined.Forum else Icons.Outlined.Article,
+                                    contentDescription = if (showOriginalEmailView) "Switch to Chat View" else "Original Email View",
+                                    tint = if (showOriginalEmailView) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
                             // Summarize & Extract (On-Device Free or BYOK AI)
                             IconButton(
                                 enabled = !isAnalyzing,
@@ -241,7 +318,7 @@ fun ChatThreadScreen(
                     }
                 )
 
-                // Compact subject + Privacy Shield + One-Tap Unsubscribe strip
+                // Compact subject + View mode + Privacy Shield + One-Tap Unsubscribe strip
                 if (thread != null) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -275,33 +352,50 @@ fun ChatThreadScreen(
                                 )
                             }
 
-                            // Privacy & Unsubscribe action bar
+                            // View mode + Privacy & Unsubscribe action bar
                             val hasUnsub = thread.unsubscribeUrl.isNotBlank() || thread.unsubscribeMailto.isNotBlank()
-                            if (thread.trackersBlockedCount > 0 || (totalBlockedRemoteImages > 0 && !allowRemoteImages) || hasUnsub) {
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (thread.trackersBlockedCount > 0) {
-                                        AssistChip(
-                                            onClick = {},
-                                            leadingIcon = {
-                                                Icon(
-                                                    Icons.Outlined.Shield,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp),
-                                                    tint = MaterialTheme.colorScheme.primary
-                                                )
-                                            },
-                                            label = {
-                                                Text(
-                                                    "${thread.trackersBlockedCount} tracker(s) stripped",
-                                                    style = MaterialTheme.typography.labelSmall
-                                                )
-                                            }
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AssistChip(
+                                    onClick = { showOriginalEmailView = !showOriginalEmailView },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (showOriginalEmailView) Icons.Outlined.Forum else Icons.Outlined.Article,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = if (showOriginalEmailView) "Switch to Chat view" else "Original email view",
+                                            style = MaterialTheme.typography.labelSmall
                                         )
                                     }
+                                )
+
+                                if (thread.trackersBlockedCount > 0) {
+                                    AssistChip(
+                                        onClick = {},
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Outlined.Shield,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                "${thread.trackersBlockedCount} tracker(s) stripped",
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                    )
+                                }
 
                                     if (totalBlockedRemoteImages > 0 && !allowRemoteImages) {
                                         AssistChip(
@@ -357,7 +451,6 @@ fun ChatThreadScreen(
                                             }
                                         )
                                     }
-                                }
                             }
 
                             AnimatedVisibility(visible = showHeaderDetails) {
@@ -481,58 +574,80 @@ fun ChatThreadScreen(
             }
         }
     ) { innerPadding ->
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .background(MaterialTheme.colorScheme.surface),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            // Collapsible AI / On-Device Summary & Action Extraction Card
-            if (insights != null) {
-                item(key = "thread_insights_card") {
-                    ThreadInsightsCard(
-                        insights = insights!!,
-                        onDismiss = { insights = null }
+        if (showOriginalEmailView) {
+            OriginalEmailThreadView(
+                thread = thread,
+                accountEmail = threadInfo?.accountEmail.orEmpty(),
+                accountColorHex = threadInfo?.accountColorHex ?: 0xFF1A73E8L,
+                messages = messages,
+                allowRemoteImages = allowRemoteImages,
+                onOpenExternalUrl = { url -> openExternalUrl(url) },
+                onDecryptPgp = { armored ->
+                    if (OpenPgpHelper.isOpenKeychainInstalled(context)) {
+                        runCatching { context.startActivity(OpenPgpHelper.buildDecryptIntent(armored)) }
+                    } else {
+                        Toast.makeText(context, "Install OpenKeychain to decrypt PGP messages", Toast.LENGTH_SHORT).show()
+                        runCatching { context.startActivity(OpenPgpHelper.buildInstallOpenKeychainIntent()) }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            )
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .background(MaterialTheme.colorScheme.surface),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                // Collapsible AI / On-Device Summary & Action Extraction Card
+                if (insights != null) {
+                    item(key = "thread_insights_card") {
+                        ThreadInsightsCard(
+                            insights = insights!!,
+                            onDismiss = { insights = null }
+                        )
+                    }
+                }
+
+                itemsIndexed(messages, key = { _, msg -> msg.id }) { index, msg ->
+                    val prev = messages.getOrNull(index - 1)
+                    val next = messages.getOrNull(index + 1)
+
+                    val currentDayHeader = formatChatDateHeader(msg.timestamp)
+                    val prevDayHeader = prev?.let { formatChatDateHeader(it.timestamp) }
+                    if (currentDayHeader != prevDayHeader) {
+                        DateDividerPill(label = currentDayHeader)
+                    }
+
+                    val isLastFromSenderInGroup = next == null ||
+                        next.isFromMe != msg.isFromMe ||
+                        next.senderEmail != msg.senderEmail
+
+                    val showSenderName = !msg.isFromMe &&
+                        (prev == null || prev.isFromMe || prev.senderEmail != msg.senderEmail)
+
+                    ChatEmailBubble(
+                        message = msg,
+                        showAvatar = !msg.isFromMe && isLastFromSenderInGroup,
+                        showSenderLabel = showSenderName,
+                        collapseQuotedByDefault = settings.collapseQuotedText,
+                        remoteImagesAllowed = allowRemoteImages,
+                        onOpenRemoteImageUrl = { url -> openExternalUrl(url) },
+                        onDecryptPgp = { armored ->
+                            if (OpenPgpHelper.isOpenKeychainInstalled(context)) {
+                                runCatching { context.startActivity(OpenPgpHelper.buildDecryptIntent(armored)) }
+                            } else {
+                                Toast.makeText(context, "Install OpenKeychain to decrypt PGP messages", Toast.LENGTH_SHORT).show()
+                                runCatching { context.startActivity(OpenPgpHelper.buildInstallOpenKeychainIntent()) }
+                            }
+                        }
                     )
                 }
-            }
-
-            itemsIndexed(messages, key = { _, msg -> msg.id }) { index, msg ->
-                val prev = messages.getOrNull(index - 1)
-                val next = messages.getOrNull(index + 1)
-
-                val currentDayHeader = formatChatDateHeader(msg.timestamp)
-                val prevDayHeader = prev?.let { formatChatDateHeader(it.timestamp) }
-                if (currentDayHeader != prevDayHeader) {
-                    DateDividerPill(label = currentDayHeader)
-                }
-
-                val isLastFromSenderInGroup = next == null ||
-                    next.isFromMe != msg.isFromMe ||
-                    next.senderEmail != msg.senderEmail
-
-                val showSenderName = !msg.isFromMe &&
-                    (prev == null || prev.isFromMe || prev.senderEmail != msg.senderEmail)
-
-                ChatEmailBubble(
-                    message = msg,
-                    showAvatar = !msg.isFromMe && isLastFromSenderInGroup,
-                    showSenderLabel = showSenderName,
-                    collapseQuotedByDefault = settings.collapseQuotedText,
-                    remoteImagesAllowed = allowRemoteImages,
-                    onOpenRemoteImageUrl = { url -> openExternalUrl(url) },
-                    onDecryptPgp = { armored ->
-                        if (OpenPgpHelper.isOpenKeychainInstalled(context)) {
-                            runCatching { context.startActivity(OpenPgpHelper.buildDecryptIntent(armored)) }
-                        } else {
-                            Toast.makeText(context, "Install OpenKeychain to decrypt PGP messages", Toast.LENGTH_SHORT).show()
-                            runCatching { context.startActivity(OpenPgpHelper.buildInstallOpenKeychainIntent()) }
-                        }
-                    }
-                )
             }
         }
     }

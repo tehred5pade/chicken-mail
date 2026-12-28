@@ -7,6 +7,8 @@ import com.chicken.mail.data.model.EmailMessage
 import com.chicken.mail.data.model.EmailThread
 import com.chicken.mail.data.model.MailFolder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -90,12 +92,26 @@ class GmailApiClient(
         }
     }
 
-    override suspend fun syncRecentMail(account: EmailAccount, maxThreads: Int): SyncResult =
-        withContext(Dispatchers.IO) {
-            try {
+    override suspend fun syncRecentMail(
+        account: EmailAccount,
+        maxThreads: Int,
+        skipMessageIds: Set<String>,
+        offsetFromNewest: Int,
+        pageToken: String?
+    ): SyncResult = withContext(Dispatchers.IO) {
+        try {
+            val threadIds = mutableListOf<String>()
+            var currentPageToken = pageToken
+            var remaining = maxThreads.coerceAtLeast(1)
+
+            while (remaining > 0) {
+                val pageSize = remaining.coerceAtMost(100)
+                val tokenParam = if (!currentPageToken.isNullOrBlank()) {
+                    "&pageToken=${java.net.URLEncoder.encode(currentPageToken, "UTF-8")}"
+                } else ""
                 val listBody = executeWithAuthRetry(account) { token ->
                     Request.Builder()
-                        .url("$baseUrl/threads?maxResults=$maxThreads&labelIds=INBOX")
+                        .url("$baseUrl/threads?maxResults=$pageSize&labelIds=INBOX$tokenParam")
                         .header("Authorization", "Bearer $token")
                         .get()
                         .build()
@@ -104,154 +120,196 @@ class GmailApiClient(
                 }
 
                 val root = JSONObject(listBody)
-                val threadRefs = root.optJSONArray("threads") ?: JSONArray()
-
-                val parsedThreads = mutableListOf<EmailThread>()
-                val parsedMessages = mutableListOf<EmailMessage>()
-
-                for (i in 0 until threadRefs.length()) {
-                    val remoteThreadId = threadRefs.getJSONObject(i).getString("id")
-                    val detailBody = executeWithAuthRetry(account) { token ->
-                        Request.Builder()
-                            .url("$baseUrl/threads/$remoteThreadId?format=full")
-                            .header("Authorization", "Bearer $token")
-                            .get()
-                            .build()
-                    }.getOrNull() ?: continue
-
-                    val detailJson = JSONObject(detailBody)
-                    val msgsJson = detailJson.optJSONArray("messages") ?: continue
-                    if (msgsJson.length() == 0) continue
-
-                    val localThreadId = "${account.id}_$remoteThreadId"
-                    val threadMessages = mutableListOf<EmailMessage>()
-                    var isUnread = false
-                    var isFlagged = false
-                    var hasAttachments = false
-                    var threadSubject = "(No subject)"
-                    var threadUnsub = com.chicken.mail.data.privacy.UnsubscribeInfo()
-                    var threadTrackers = 0
-                    var threadHasPgp = false
-
-                    for (m in 0 until msgsJson.length()) {
-                        val msgObj = msgsJson.getJSONObject(m)
-                        val remoteMsgId = msgObj.getString("id")
-                        val internalDate = msgObj.optString("internalDate").toLongOrNull()
-                            ?: System.currentTimeMillis()
-                        val labelIds = msgObj.optJSONArray("labelIds").toStringList()
-                        if (labelIds.contains("UNREAD")) isUnread = true
-                        if (labelIds.contains("STARRED")) isFlagged = true
-
-                        val payload = msgObj.optJSONObject("payload") ?: JSONObject()
-                        val headers = extractHeaders(payload.optJSONArray("headers"))
-                        val subject = headers["subject"].orEmpty().ifBlank { threadSubject }
-                        if (m == 0) threadSubject = subject
-
-                        val unsub = com.chicken.mail.data.privacy.UnsubscribeClient.parseHeaders(
-                            headers["list-unsubscribe"],
-                            headers["list-unsubscribe-post"]
-                        )
-                        if (unsub.hasUnsubscribe) threadUnsub = unsub
-
-                        val fromRaw = headers["from"].orEmpty()
-                        val (senderName, senderEmail) = parseEmailAddress(fromRaw)
-                        val toRaw = headers["to"].orEmpty()
-
-                        val (plainText, htmlText, attachments) = extractBodyAndAttachments(payload)
-                        if (attachments.isNotEmpty()) hasAttachments = true
-                        val htmlSanitized = if (htmlText.isNotBlank()) {
-                            com.chicken.mail.data.privacy.EmailPrivacySanitizer.sanitizeHtmlAndText(
-                                rawBody = htmlText,
-                                isHtml = true,
-                                stripTrackers = true
-                            )
-                        } else null
-                        val plainSanitized = if (plainText.isNotBlank()) {
-                            com.chicken.mail.data.privacy.EmailPrivacySanitizer.sanitizeHtmlAndText(
-                                rawBody = plainText,
-                                isHtml = false,
-                                stripTrackers = true
-                            )
-                        } else null
-                        val cleaned = if (plainSanitized != null) {
-                            EmailTextCleaner.cleanForChat(plainSanitized.sanitizedText, isHtml = false)
-                        } else {
-                            EmailTextCleaner.cleanForChat(
-                                htmlSanitized?.sanitizedText.orEmpty().ifBlank { msgObj.optString("snippet") },
-                                isHtml = htmlSanitized != null
-                            )
-                        }
-                        val trackersBlocked = maxOf(
-                            htmlSanitized?.blockedTrackersCount ?: 0,
-                            plainSanitized?.blockedTrackersCount ?: 0
-                        )
-                        val imageUrls = htmlSanitized?.blockedRemoteImageUrls ?: emptyList()
-                        val pgp = com.chicken.mail.data.privacy.OpenPgpHelper.inspectBody(cleaned.chatBody)
-                        threadTrackers += trackersBlocked
-                        if (pgp.isEncrypted || pgp.isSigned) threadHasPgp = true
-
-                        val isFromMe = senderEmail.equals(account.emailAddress, ignoreCase = true) ||
-                            labelIds.contains("SENT")
-
-                        threadMessages += EmailMessage(
-                            id = "${account.id}_$remoteMsgId",
-                            threadId = localThreadId,
-                            accountId = account.id,
-                            remoteMessageId = remoteMsgId,
-                            senderName = if (isFromMe) account.displayName else senderName,
-                            senderEmail = senderEmail.ifBlank { account.emailAddress },
-                            recipientEmails = toRaw,
-                            subject = subject,
-                            bodyPlain = cleaned.chatBody,
-                            bodyQuoted = cleaned.quotedSection,
-                            timestamp = internalDate,
-                            isFromMe = isFromMe,
-                            isRead = !labelIds.contains("UNREAD"),
-                            attachmentNames = attachments.joinToString(", "),
-                            remoteImageUrls = imageUrls.joinToString("\n"),
-                            trackersBlockedCount = trackersBlocked,
-                            isPgpEncrypted = pgp.isEncrypted,
-                            isPgpSigned = pgp.isSigned
-                        )
-                    }
-
-                    threadMessages.sortBy { it.timestamp }
-                    val latest = threadMessages.last()
-                    val firstExternal = threadMessages.lastOrNull { !it.isFromMe } ?: latest
-                    val participants = threadMessages.map { if (it.isFromMe) "Me" else it.senderName }
-                        .distinct()
-                        .joinToString(", ")
-
-                    parsedThreads += EmailThread(
-                        id = localThreadId,
-                        accountId = account.id,
-                        remoteThreadId = remoteThreadId,
-                        subject = threadSubject,
-                        snippet = latest.bodyPlain.replace("\n", " ").take(140),
-                        primarySenderName = firstExternal.senderName,
-                        primarySenderEmail = firstExternal.senderEmail,
-                        participantsSummary = participants,
-                        latestTimestamp = latest.timestamp,
-                        isUnread = isUnread,
-                        isFlagged = isFlagged,
-                        folder = MailFolder.INBOX,
-                        messageCount = threadMessages.size,
-                        hasAttachments = hasAttachments,
-                        unsubscribeUrl = threadUnsub.httpUrl,
-                        unsubscribeMailto = threadUnsub.mailtoAddress,
-                        unsubscribeOneClick = threadUnsub.supportsOneClickPost,
-                        isNewsletter = threadUnsub.hasUnsubscribe,
-                        trackersBlockedCount = threadTrackers,
-                        hasPgpEncryption = threadHasPgp
-                    )
-                    parsedMessages += threadMessages
+                val refs = root.optJSONArray("threads") ?: JSONArray()
+                for (i in 0 until refs.length()) {
+                    threadIds += refs.getJSONObject(i).getString("id")
                 }
-
-                SyncResult(parsedThreads, parsedMessages)
-            } catch (e: Exception) {
-                SyncResult(emptyList(), emptyList(), "Gmail sync failed: ${e.localizedMessage}")
+                remaining -= refs.length()
+                currentPageToken = root.optString("nextPageToken").takeIf { it.isNotBlank() }
+                if (currentPageToken == null || refs.length() == 0) break
             }
+
+            // Skip already-loaded threads when backfilling older pages
+            val idsToFetch = if (offsetFromNewest > 0 && skipMessageIds.isNotEmpty()) {
+                threadIds.filter { tid -> "${account.id}_$tid" !in skipMessageIds }
+            } else {
+                threadIds
+            }
+
+            val semaphore = kotlinx.coroutines.sync.Semaphore(8)
+            val results: List<Pair<EmailThread, List<EmailMessage>>> = coroutineScope {
+                idsToFetch.map { remoteThreadId ->
+                    async(Dispatchers.IO) {
+                        semaphore.acquire()
+                        try {
+                            fetchAndParseThread(account, remoteThreadId)
+                        } finally {
+                            semaphore.release()
+                        }
+                    }
+                }.mapNotNull { it.await() }
+            }
+
+            val parsedThreads = results.map { it.first }
+            val parsedMessages = results.flatMap { it.second }
+
+            SyncResult(
+                threads = parsedThreads,
+                messages = parsedMessages,
+                nextPageToken = currentPageToken,
+                hasMoreOnServer = currentPageToken != null
+            )
+        } catch (e: Exception) {
+            SyncResult(emptyList(), emptyList(), "Gmail sync failed: ${e.localizedMessage}")
         }
+    }
+
+    private suspend fun fetchAndParseThread(
+        account: EmailAccount,
+        remoteThreadId: String
+    ): Pair<EmailThread, List<EmailMessage>>? {
+        val detailBody = executeWithAuthRetry(account) { token ->
+            Request.Builder()
+                .url("$baseUrl/threads/$remoteThreadId?format=full")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+        }.getOrNull() ?: return null
+
+        val detailJson = JSONObject(detailBody)
+        val msgsJson = detailJson.optJSONArray("messages") ?: return null
+        if (msgsJson.length() == 0) return null
+
+        val localThreadId = "${account.id}_$remoteThreadId"
+        val threadMessages = mutableListOf<EmailMessage>()
+        var isUnread = false
+        var isFlagged = false
+        var hasAttachments = false
+        var threadSubject = "(No subject)"
+        var threadUnsub = com.chicken.mail.data.privacy.UnsubscribeInfo()
+        var threadTrackers = 0
+        var threadHasPgp = false
+
+        for (m in 0 until msgsJson.length()) {
+            val msgObj = msgsJson.getJSONObject(m)
+            val remoteMsgId = msgObj.getString("id")
+            val internalDate = msgObj.optString("internalDate").toLongOrNull()
+                ?: System.currentTimeMillis()
+            val labelIds = msgObj.optJSONArray("labelIds").toStringList()
+            if (labelIds.contains("UNREAD")) isUnread = true
+            if (labelIds.contains("STARRED")) isFlagged = true
+
+            val payload = msgObj.optJSONObject("payload") ?: JSONObject()
+            val headers = extractHeaders(payload.optJSONArray("headers"))
+            val subject = headers["subject"].orEmpty().ifBlank { threadSubject }
+            if (m == 0) threadSubject = subject
+
+            val unsub = com.chicken.mail.data.privacy.UnsubscribeClient.parseHeaders(
+                headers["list-unsubscribe"],
+                headers["list-unsubscribe-post"]
+            )
+            if (unsub.hasUnsubscribe) threadUnsub = unsub
+
+            val fromRaw = headers["from"].orEmpty()
+            val (senderName, senderEmail) = parseEmailAddress(fromRaw)
+            val toRaw = headers["to"].orEmpty()
+
+            val (plainText, htmlText, attachments) = extractBodyAndAttachments(payload)
+            if (attachments.isNotEmpty()) hasAttachments = true
+            val htmlSanitized = if (htmlText.isNotBlank()) {
+                com.chicken.mail.data.privacy.EmailPrivacySanitizer.sanitizeHtmlAndText(
+                    rawBody = htmlText,
+                    isHtml = true,
+                    stripTrackers = true
+                )
+            } else null
+            val plainSanitized = if (plainText.isNotBlank()) {
+                com.chicken.mail.data.privacy.EmailPrivacySanitizer.sanitizeHtmlAndText(
+                    rawBody = plainText,
+                    isHtml = false,
+                    stripTrackers = true
+                )
+            } else null
+            val cleaned = if (plainSanitized != null) {
+                EmailTextCleaner.cleanForChat(plainSanitized.sanitizedText, isHtml = false)
+            } else {
+                EmailTextCleaner.cleanForChat(
+                    htmlSanitized?.sanitizedText.orEmpty().ifBlank { msgObj.optString("snippet") },
+                    isHtml = htmlSanitized != null
+                )
+            }
+            val safeOriginalHtml = if (htmlText.isNotBlank()) {
+                com.chicken.mail.data.privacy.EmailPrivacySanitizer.sanitizeHtmlForOriginalView(
+                    rawHtml = htmlText,
+                    stripTrackers = true
+                ).take(256 * 1024)
+            } else ""
+            val trackersBlocked = maxOf(
+                htmlSanitized?.blockedTrackersCount ?: 0,
+                plainSanitized?.blockedTrackersCount ?: 0
+            )
+            val imageUrls = htmlSanitized?.blockedRemoteImageUrls ?: emptyList()
+            val pgp = com.chicken.mail.data.privacy.OpenPgpHelper.inspectBody(cleaned.chatBody)
+            threadTrackers += trackersBlocked
+            if (pgp.isEncrypted || pgp.isSigned) threadHasPgp = true
+
+            val isFromMe = senderEmail.equals(account.emailAddress, ignoreCase = true) ||
+                labelIds.contains("SENT")
+
+            threadMessages += EmailMessage(
+                id = "${account.id}_$remoteMsgId",
+                threadId = localThreadId,
+                accountId = account.id,
+                remoteMessageId = remoteMsgId,
+                senderName = if (isFromMe) account.displayName else senderName,
+                senderEmail = senderEmail.ifBlank { account.emailAddress },
+                recipientEmails = toRaw,
+                subject = subject,
+                bodyPlain = cleaned.chatBody,
+                bodyQuoted = cleaned.quotedSection,
+                bodyHtml = safeOriginalHtml,
+                timestamp = internalDate,
+                isFromMe = isFromMe,
+                isRead = !labelIds.contains("UNREAD"),
+                attachmentNames = attachments.joinToString(", "),
+                remoteImageUrls = imageUrls.joinToString("\n"),
+                trackersBlockedCount = trackersBlocked,
+                isPgpEncrypted = pgp.isEncrypted,
+                isPgpSigned = pgp.isSigned
+            )
+        }
+
+        threadMessages.sortBy { it.timestamp }
+        val latest = threadMessages.last()
+        val firstExternal = threadMessages.lastOrNull { !it.isFromMe } ?: latest
+        val participants = threadMessages.map { if (it.isFromMe) "Me" else it.senderName }
+            .distinct()
+            .joinToString(", ")
+
+        val thread = EmailThread(
+            id = localThreadId,
+            accountId = account.id,
+            remoteThreadId = remoteThreadId,
+            subject = threadSubject,
+            snippet = latest.bodyPlain.replace("\n", " ").take(140),
+            primarySenderName = firstExternal.senderName,
+            primarySenderEmail = firstExternal.senderEmail,
+            participantsSummary = participants,
+            latestTimestamp = latest.timestamp,
+            isUnread = isUnread,
+            isFlagged = isFlagged,
+            folder = MailFolder.INBOX,
+            messageCount = threadMessages.size,
+            hasAttachments = hasAttachments,
+            unsubscribeUrl = threadUnsub.httpUrl,
+            unsubscribeMailto = threadUnsub.mailtoAddress,
+            unsubscribeOneClick = threadUnsub.supportsOneClickPost,
+            isNewsletter = threadUnsub.hasUnsubscribe,
+            trackersBlockedCount = threadTrackers,
+            hasPgpEncryption = threadHasPgp
+        )
+        return thread to threadMessages
+    }
 
     override suspend fun sendReply(
         account: EmailAccount,

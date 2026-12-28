@@ -104,4 +104,31 @@ class PrivacyAndIntelligenceTest {
         )
         assertTrue(result.blockedTrackersCount >= 1)
     }
+
+    @Test
+    fun originalViewHtmlSanitizerStripsScriptsAndTrackersWhilePreservingLayoutAndPhotos() {
+        val rawHtml = """
+            <html><body>
+              <script>alert('xss')</script>
+              <iframe src="https://evil.example/frame"></iframe>
+              <table onclick="steal()">
+                <tr><td>
+                  <a href="javascript:alert(1)">Bad</a>
+                  <img src="https://list-manage.com/track/open?u=9" width="1" height="1" />
+                  <img src="//cdn.example.com/hero.jpg" width="600" />
+                </td></tr>
+              </table>
+            </body></html>
+        """.trimIndent()
+
+        val safeHtml = EmailPrivacySanitizer.sanitizeHtmlForOriginalView(rawHtml, stripTrackers = true)
+
+        assertFalse(safeHtml.contains("<script", ignoreCase = true))
+        assertFalse(safeHtml.contains("<iframe", ignoreCase = true))
+        assertFalse(safeHtml.contains("onclick=", ignoreCase = true))
+        assertFalse(safeHtml.contains("javascript:", ignoreCase = true))
+        assertFalse(safeHtml.contains("list-manage.com/track/open"))
+        assertTrue(safeHtml.contains("<table"))
+        assertTrue(safeHtml.contains("https://cdn.example.com/hero.jpg"))
+    }
 }
