@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.chicken.mail.ChickenApp
+import com.chicken.mail.data.ai.ThreadInsights
+import com.chicken.mail.data.model.AiProvider
 import com.chicken.mail.data.model.AppSettings
 import com.chicken.mail.data.model.EmailAccount
 import com.chicken.mail.data.model.EmailMessage
@@ -11,8 +13,13 @@ import com.chicken.mail.data.model.MailFolder
 import com.chicken.mail.data.model.NotificationQuickAction
 import com.chicken.mail.data.model.ProviderType
 import com.chicken.mail.data.model.RefreshInterval
+import com.chicken.mail.data.model.ScheduledMessage
+import com.chicken.mail.data.model.ScreenerDecision
+import com.chicken.mail.data.model.SwipeAction
 import com.chicken.mail.data.model.ThreadWithAccount
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -20,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -31,12 +39,19 @@ sealed interface InboxFilter {
     data class SingleAccount(val accountId: String) : InboxFilter
 }
 
+data class PendingUndoSend(
+    val id: String,
+    val label: String,
+    val remainingSeconds: Int
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class MailViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as ChickenApp
     private val repo = app.mailRepository
     private val settingsRepo = app.settingsRepository
+    private val credentialStore = app.credentialStore
     private val syncScheduler = app.syncScheduler
 
     private val _filter = MutableStateFlow<InboxFilter>(InboxFilter.UnifiedInbox)
@@ -47,6 +62,10 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+
+    private val _pendingUndoSend = MutableStateFlow<PendingUndoSend?>(null)
+    val pendingUndoSend: StateFlow<PendingUndoSend?> = _pendingUndoSend.asStateFlow()
+    private var undoSendJob: Job? = null
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents = _snackbarEvents.asSharedFlow()
@@ -59,6 +78,21 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
 
     val totalUnreadCount: StateFlow<Int> = repo.observeTotalUnreadCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val screenerCount: StateFlow<Int> = repo.observeScreenerCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val snoozedCount: StateFlow<Int> = repo.observeSnoozedCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val newsletterCount: StateFlow<Int> = repo.observeNewsletterCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val screenerThreads: StateFlow<List<ThreadWithAccount>> = repo.observeUnifiedInbox(MailFolder.SCREENER)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val scheduledMessages: StateFlow<List<ScheduledMessage>> = repo.observePendingScheduledMessages()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val threads: StateFlow<List<ThreadWithAccount>> = combine(_filter, _searchQuery) { f, q -> f to q }
         .flatMapLatest { (currentFilter, query) ->
@@ -95,6 +129,8 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isRefreshing.value = true
             try {
+                repo.processDueSnoozedThreads()
+                repo.processDueScheduledMessages()
                 val summary = repo.syncAllAccounts(notifyNewMail = false)
                 val msg = when {
                     summary.errors.isNotEmpty() -> summary.errors.first()
@@ -109,15 +145,11 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun markThreadRead(threadId: String, isRead: Boolean) {
-        viewModelScope.launch {
-            repo.markThreadRead(threadId, isRead)
-        }
+        viewModelScope.launch { repo.markThreadRead(threadId, isRead) }
     }
 
     fun toggleFlag(threadId: String) {
-        viewModelScope.launch {
-            repo.toggleFlag(threadId)
-        }
+        viewModelScope.launch { repo.toggleFlag(threadId) }
     }
 
     fun deleteThread(threadId: String) {
@@ -135,19 +167,124 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun restoreToInbox(threadId: String) {
+        viewModelScope.launch { repo.moveToFolder(threadId, MailFolder.INBOX) }
+    }
+
+    fun snoozeThread(threadId: String, untilEpochMs: Long, label: String) {
         viewModelScope.launch {
-            repo.moveToFolder(threadId, MailFolder.INBOX)
+            repo.snoozeThread(threadId, untilEpochMs)
+            syncScheduler.scheduleSnoozeOrSendWakeup(untilEpochMs)
+            _snackbarEvents.emit("Snoozed until $label")
         }
     }
 
-    fun sendReply(threadId: String, body: String, onSent: () -> Unit = {}) {
+    fun decideScreenedSender(senderEmail: String, senderName: String, decision: ScreenerDecision) {
         viewModelScope.launch {
-            val result = repo.sendReply(threadId, body)
-            if (result.isSuccess) {
-                onSent()
-            } else {
-                _snackbarEvents.emit(result.exceptionOrNull()?.localizedMessage ?: "Failed to send reply")
+            repo.decideScreenedSender(senderEmail, senderName, decision)
+            val msg = when (decision) {
+                ScreenerDecision.APPROVED -> "Approved $senderName → Inbox"
+                ScreenerDecision.NEWSLETTER -> "Routed $senderName → Newsletters"
+                ScreenerDecision.BLOCKED -> "Blocked $senderName permanently"
+                ScreenerDecision.PENDING -> "Moved back to Screener"
             }
+            _snackbarEvents.emit(msg)
+        }
+    }
+
+    fun unsubscribeThread(threadId: String, onOpenBrowserFallback: (String) -> Unit) {
+        viewModelScope.launch {
+            val thread = repo.observeThreadWithAccount(threadId).firstOrNull()?.thread
+            val res = repo.unsubscribeFromThread(threadId)
+            res.onSuccess { msg ->
+                _snackbarEvents.emit(msg)
+            }.onFailure {
+                val url = thread?.unsubscribeUrl.orEmpty()
+                if (url.isNotBlank()) {
+                    onOpenBrowserFallback(url)
+                } else {
+                    _snackbarEvents.emit(it.localizedMessage ?: "Unsubscribe failed")
+                }
+            }
+        }
+    }
+
+    fun analyzeThread(threadId: String, onResult: (Result<ThreadInsights>) -> Unit) {
+        viewModelScope.launch {
+            onResult(repo.analyzeThread(threadId))
+        }
+    }
+
+    /**
+     * Dispatches a reply honoring the user's configured Undo Send delay (0–30s).
+     */
+    fun sendReply(threadId: String, body: String, onSent: () -> Unit = {}) {
+        val delaySec = settings.value.undoSendDelaySeconds
+        if (delaySec <= 0) {
+            viewModelScope.launch {
+                val result = repo.sendReply(threadId, body)
+                if (result.isSuccess) onSent()
+                else _snackbarEvents.emit(result.exceptionOrNull()?.localizedMessage ?: "Failed to send reply")
+            }
+            return
+        }
+
+        undoSendJob?.cancel()
+        val pendingId = "reply_${System.currentTimeMillis()}"
+        undoSendJob = viewModelScope.launch {
+            for (sec in delaySec downTo 1) {
+                _pendingUndoSend.value = PendingUndoSend(pendingId, "Sending reply", sec)
+                delay(1000L)
+            }
+            _pendingUndoSend.value = null
+            val result = repo.sendReply(threadId, body)
+            if (result.isSuccess) onSent()
+            else _snackbarEvents.emit(result.exceptionOrNull()?.localizedMessage ?: "Failed to send reply")
+        }
+    }
+
+    fun cancelPendingUndoSend() {
+        undoSendJob?.cancel()
+        undoSendJob = null
+        _pendingUndoSend.value = null
+        viewModelScope.launch { _snackbarEvents.emit("Send canceled") }
+    }
+
+    fun scheduleReply(threadId: String, toAddress: String, subject: String, body: String, sendAtEpochMs: Long, label: String) {
+        viewModelScope.launch {
+            val acctId = accounts.value.firstOrNull { it.enabled }?.id ?: return@launch
+            repo.scheduleOutgoingMessage(
+                accountId = acctId,
+                threadId = threadId,
+                toAddress = toAddress,
+                subject = subject,
+                body = body,
+                scheduledEpochMs = sendAtEpochMs
+            )
+            syncScheduler.scheduleSnoozeOrSendWakeup(sendAtEpochMs)
+            _snackbarEvents.emit("Reply scheduled for $label")
+        }
+    }
+
+    fun scheduleCompose(accountId: String, to: String, subject: String, body: String, sendAtEpochMs: Long, label: String, onScheduled: () -> Unit) {
+        viewModelScope.launch {
+            repo.scheduleOutgoingMessage(
+                accountId = accountId,
+                threadId = null,
+                toAddress = to,
+                subject = subject,
+                body = body,
+                scheduledEpochMs = sendAtEpochMs
+            )
+            syncScheduler.scheduleSnoozeOrSendWakeup(sendAtEpochMs)
+            _snackbarEvents.emit("Email scheduled for $label")
+            onScheduled()
+        }
+    }
+
+    fun cancelScheduledMessage(id: String) {
+        viewModelScope.launch {
+            repo.cancelScheduledMessage(id)
+            _snackbarEvents.emit("Scheduled message canceled")
         }
     }
 
@@ -158,12 +295,32 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
         body: String,
         onSuccess: (String) -> Unit
     ) {
-        viewModelScope.launch {
+        val delaySec = settings.value.undoSendDelaySeconds
+        if (delaySec <= 0) {
+            viewModelScope.launch {
+                val result = repo.composeAndSend(accountId, to, subject, body)
+                if (result.isSuccess) {
+                    _snackbarEvents.emit("Message sent!")
+                    onSuccess(result.getOrThrow().id)
+                } else {
+                    _snackbarEvents.emit(result.exceptionOrNull()?.localizedMessage ?: "Could not send message")
+                }
+            }
+            return
+        }
+
+        undoSendJob?.cancel()
+        val pendingId = "compose_${System.currentTimeMillis()}"
+        undoSendJob = viewModelScope.launch {
+            for (sec in delaySec downTo 1) {
+                _pendingUndoSend.value = PendingUndoSend(pendingId, "Sending to $to", sec)
+                delay(1000L)
+            }
+            _pendingUndoSend.value = null
             val result = repo.composeAndSend(accountId, to, subject, body)
             if (result.isSuccess) {
-                val created = result.getOrThrow()
                 _snackbarEvents.emit("Message sent!")
-                onSuccess(created.id)
+                onSuccess(result.getOrThrow().id)
             } else {
                 _snackbarEvents.emit(result.exceptionOrNull()?.localizedMessage ?: "Could not send message")
             }
@@ -246,12 +403,6 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun toggleAccountNotifications(account: EmailAccount, enabled: Boolean) {
-        viewModelScope.launch {
-            repo.toggleAccountNotifications(account, enabled)
-        }
-    }
-
     // --- Settings updates ---
     fun setPushNotificationsEnabled(enabled: Boolean) {
         viewModelScope.launch {
@@ -269,15 +420,11 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setNotificationActions(actions: List<NotificationQuickAction>) {
-        viewModelScope.launch {
-            settingsRepo.setNotificationActions(actions)
-        }
+        viewModelScope.launch { settingsRepo.setNotificationActions(actions) }
     }
 
     fun setQuickResponses(responses: List<String>) {
-        viewModelScope.launch {
-            settingsRepo.setQuickResponses(responses)
-        }
+        viewModelScope.launch { settingsRepo.setQuickResponses(responses) }
     }
 
     fun setShowQuickRepliesInChat(enabled: Boolean) {
@@ -292,9 +439,56 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepo.setDynamicColor(enabled) }
     }
 
-    fun setGmailOAuthClientId(clientId: String) {
-        viewModelScope.launch { settingsRepo.setGmailOAuthClientId(clientId) }
+    fun setAmoledBlack(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setAmoledBlack(enabled) }
     }
+
+    fun setBlockRemoteImages(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setBlockRemoteImages(enabled) }
+    }
+
+    fun setStripTrackers(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setStripTrackers(enabled) }
+    }
+
+    fun setSenderScreenerEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setSenderScreenerEnabled(enabled) }
+    }
+
+    fun setAutoBundleNewsletters(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setAutoBundleNewsletters(enabled) }
+    }
+
+    fun setSwipeRightAction(action: SwipeAction) {
+        viewModelScope.launch { settingsRepo.setSwipeRightAction(action) }
+    }
+
+    fun setSwipeLeftAction(action: SwipeAction) {
+        viewModelScope.launch { settingsRepo.setSwipeLeftAction(action) }
+    }
+
+    fun setUndoSendDelaySeconds(seconds: Int) {
+        viewModelScope.launch { settingsRepo.setUndoSendDelaySeconds(seconds) }
+    }
+
+    fun setAiProvider(provider: AiProvider) {
+        viewModelScope.launch { settingsRepo.setAiProvider(provider) }
+    }
+
+    fun setAiModelName(model: String) {
+        viewModelScope.launch { settingsRepo.setAiModelName(model) }
+    }
+
+    fun setAiCustomBaseUrl(baseUrl: String) {
+        viewModelScope.launch { settingsRepo.setAiCustomBaseUrl(baseUrl) }
+    }
+
+    fun saveAiApiKey(apiKey: String) {
+        credentialStore.saveAiApiKey(apiKey)
+        viewModelScope.launch { _snackbarEvents.emit("Saved AI API key securely on-device") }
+    }
+
+    fun getStoredAiApiKey(): String = credentialStore.getAiApiKey()
 
     fun sendTestPushNotification() {
         viewModelScope.launch {

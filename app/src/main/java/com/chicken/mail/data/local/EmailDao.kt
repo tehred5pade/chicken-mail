@@ -10,6 +10,10 @@ import com.chicken.mail.data.model.EmailAccount
 import com.chicken.mail.data.model.EmailMessage
 import com.chicken.mail.data.model.EmailThread
 import com.chicken.mail.data.model.MailFolder
+import com.chicken.mail.data.model.ScheduledMessage
+import com.chicken.mail.data.model.ScheduledSendStatus
+import com.chicken.mail.data.model.ScreenedSender
+import com.chicken.mail.data.model.ScreenerDecision
 import com.chicken.mail.data.model.ThreadWithAccount
 import kotlinx.coroutines.flow.Flow
 
@@ -75,6 +79,18 @@ interface EmailDao {
         SELECT t.*, a.emailAddress AS accountEmail, a.displayName AS accountDisplayName, a.colorHex AS accountColorHex
         FROM email_threads t
         INNER JOIN email_accounts a ON t.accountId = a.id
+        WHERE a.enabled = 1 AND t.folder = 'INBOX'
+        ORDER BY t.latestTimestamp DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun getUnifiedInboxSnapshot(limit: Int = 20): List<ThreadWithAccountTuple>
+
+    @Query(
+        """
+        SELECT t.*, a.emailAddress AS accountEmail, a.displayName AS accountDisplayName, a.colorHex AS accountColorHex
+        FROM email_threads t
+        INNER JOIN email_accounts a ON t.accountId = a.id
         WHERE a.enabled = 1 AND t.isFlagged = 1 AND t.folder != 'TRASH'
         ORDER BY t.latestTimestamp DESC
         """
@@ -128,8 +144,14 @@ interface EmailDao {
     @Query("SELECT COUNT(*) FROM email_threads WHERE isUnread = 1 AND folder = 'INBOX'")
     fun observeTotalUnreadCount(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM email_threads WHERE accountId = :accountId AND isUnread = 1 AND folder = 'INBOX'")
-    fun observeAccountUnreadCount(accountId: String): Flow<Int>
+    @Query("SELECT COUNT(*) FROM email_threads WHERE folder = 'SCREENER'")
+    fun observeScreenerCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM email_threads WHERE folder = 'SNOOZED'")
+    fun observeSnoozedCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM email_threads WHERE folder = 'NEWSLETTERS'")
+    fun observeNewsletterCount(): Flow<Int>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertThread(thread: EmailThread)
@@ -143,8 +165,17 @@ interface EmailDao {
     @Query("UPDATE email_threads SET isFlagged = :isFlagged WHERE id = :threadId")
     suspend fun setThreadFlagged(threadId: String, isFlagged: Boolean)
 
-    @Query("UPDATE email_threads SET folder = :folder WHERE id = :threadId")
+    @Query("UPDATE email_threads SET folder = :folder, snoozedUntilEpochMs = 0 WHERE id = :threadId")
     suspend fun setThreadFolder(threadId: String, folder: MailFolder)
+
+    @Query("UPDATE email_threads SET folder = 'SNOOZED', snoozedUntilEpochMs = :untilEpochMs WHERE id = :threadId")
+    suspend fun snoozeThread(threadId: String, untilEpochMs: Long)
+
+    @Query("SELECT * FROM email_threads WHERE folder = 'SNOOZED' AND snoozedUntilEpochMs > 0 AND snoozedUntilEpochMs <= :nowEpochMs")
+    suspend fun getDueSnoozedThreads(nowEpochMs: Long): List<EmailThread>
+
+    @Query("UPDATE email_threads SET folder = :folder WHERE LOWER(primarySenderEmail) = LOWER(:senderEmail) AND folder = 'SCREENER'")
+    suspend fun moveScreenedThreadsBySender(senderEmail: String, folder: MailFolder)
 
     @Query("DELETE FROM email_threads WHERE id = :threadId")
     suspend fun permanentlyDeleteThread(threadId: String)
@@ -167,4 +198,30 @@ interface EmailDao {
 
     @Query("UPDATE email_messages SET isRead = :isRead WHERE threadId = :threadId")
     suspend fun setMessagesRead(threadId: String, isRead: Boolean)
+
+    // --- Sender Screener ---
+    @Query("SELECT * FROM screened_senders ORDER BY updatedAtEpochMs DESC")
+    fun observeScreenedSenders(): Flow<List<ScreenedSender>>
+
+    @Query("SELECT * FROM screened_senders WHERE LOWER(senderEmail) = LOWER(:email) LIMIT 1")
+    suspend fun getScreenedSender(email: String): ScreenedSender?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertScreenedSender(sender: ScreenedSender)
+
+    @Query("UPDATE screened_senders SET decision = :decision, updatedAtEpochMs = :now WHERE LOWER(senderEmail) = LOWER(:email)")
+    suspend fun updateSenderDecision(email: String, decision: ScreenerDecision, now: Long)
+
+    // --- Scheduled Send (Send Later) ---
+    @Query("SELECT * FROM scheduled_messages WHERE status = 'PENDING' ORDER BY scheduledEpochMs ASC")
+    fun observePendingScheduledMessages(): Flow<List<ScheduledMessage>>
+
+    @Query("SELECT * FROM scheduled_messages WHERE status = 'PENDING' AND scheduledEpochMs <= :nowEpochMs")
+    suspend fun getDueScheduledMessages(nowEpochMs: Long): List<ScheduledMessage>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertScheduledMessage(message: ScheduledMessage)
+
+    @Query("UPDATE scheduled_messages SET status = :status WHERE id = :id")
+    suspend fun updateScheduledMessageStatus(id: String, status: ScheduledSendStatus)
 }

@@ -36,5 +36,10 @@ data class EmailMessage(
     val timestamp: Long,
     val isFromMe: Boolean = false,
     val isRead: Boolean = false,
-    val attachmentNames: String = ""
+    val attachmentNames: String = "",
+    /** Newline-separated remote image URLs blocked by default until user taps "Load images". */
+    val remoteImageUrls: String = "",
+    val trackersBlockedCount: Int = 0,
+    val isPgpEncrypted: Boolean = false,
+    val isPgpSigned: Boolean = false
 )

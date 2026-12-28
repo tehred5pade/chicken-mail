@@ -49,6 +49,12 @@ class CredentialStore(context: Context) {
 
     fun getOAuthClientId(accountId: String): String? = prefs.getString("cid_$accountId", null)
 
+    fun saveAiApiKey(apiKey: String) {
+        prefs.edit().putString("byok_ai_api_key", apiKey.trim()).apply()
+    }
+
+    fun getAiApiKey(): String = prefs.getString("byok_ai_api_key", "").orEmpty()
+
     fun clearAccount(accountId: String) {
         prefs.edit()
             .remove("pwd_$accountId")

@@ -1,5 +1,6 @@
 package com.chicken.mail.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +15,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.ScheduleSend
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -34,10 +37,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.chicken.mail.data.privacy.OpenPgpHelper
 import com.chicken.mail.ui.components.AccountBadgePill
+import com.chicken.mail.ui.components.TimePresetDialog
+import com.chicken.mail.ui.components.UndoSendBanner
 import com.chicken.mail.ui.viewmodel.MailViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -47,7 +54,9 @@ fun ComposeScreen(
     onNavigateBack: () -> Unit,
     onSentOpenThread: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
+    val pendingUndo by viewModel.pendingUndoSend.collectAsStateWithLifecycle()
     val enabledAccounts = remember(accounts) { accounts.filter { it.enabled } }
 
     var selectedAccountId by remember(enabledAccounts) {
@@ -57,9 +66,11 @@ fun ComposeScreen(
     var toField by remember { mutableStateOf("") }
     var subjectField by remember { mutableStateOf("") }
     var bodyField by remember { mutableStateOf("") }
+    var showScheduleDialog by remember { mutableStateOf(false) }
 
     val selectedAccount = enabledAccounts.firstOrNull { it.id == selectedAccountId }
         ?: enabledAccounts.firstOrNull()
+    val canSend = selectedAccount != null && toField.isNotBlank() && bodyField.isNotBlank()
 
     Scaffold(
         topBar = {
@@ -71,8 +82,40 @@ fun ComposeScreen(
                     }
                 },
                 actions = {
+                    // OpenPGP / OpenKeychain encrypt action
                     IconButton(
-                        enabled = selectedAccount != null && toField.isNotBlank() && bodyField.isNotBlank(),
+                        enabled = bodyField.isNotBlank(),
+                        onClick = {
+                            if (OpenPgpHelper.isOpenKeychainInstalled(context)) {
+                                runCatching {
+                                    context.startActivity(
+                                        OpenPgpHelper.buildEncryptIntent(bodyField, toField.trim())
+                                    )
+                                }
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "Install OpenKeychain for OpenPGP encryption",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                runCatching { context.startActivity(OpenPgpHelper.buildInstallOpenKeychainIntent()) }
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Outlined.Lock, contentDescription = "Encrypt with OpenPGP")
+                    }
+
+                    // Send Later (Schedule)
+                    IconButton(
+                        enabled = canSend,
+                        onClick = { showScheduleDialog = true }
+                    ) {
+                        Icon(Icons.Outlined.ScheduleSend, contentDescription = "Schedule send")
+                    }
+
+                    // Send (honors Undo Send delay)
+                    IconButton(
+                        enabled = canSend,
                         onClick = {
                             val acct = selectedAccount ?: return@IconButton
                             viewModel.composeAndSend(
@@ -92,6 +135,12 @@ fun ComposeScreen(
                     }
                 }
             )
+        },
+        bottomBar = {
+            UndoSendBanner(
+                pending = pendingUndo,
+                onUndo = viewModel::cancelPendingUndoSend
+            )
         }
     ) { innerPadding ->
         Column(
@@ -103,7 +152,6 @@ fun ComposeScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // From Account selector
             ExposedDropdownMenuBox(
                 expanded = accountMenuExpanded,
                 onExpandedChange = { accountMenuExpanded = it }
@@ -172,5 +220,24 @@ fun ComposeScreen(
             )
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    if (showScheduleDialog && selectedAccount != null) {
+        TimePresetDialog(
+            title = "Schedule Send",
+            onDismiss = { showScheduleDialog = false },
+            onSelect = { preset ->
+                showScheduleDialog = false
+                viewModel.scheduleCompose(
+                    accountId = selectedAccount.id,
+                    to = toField,
+                    subject = subjectField,
+                    body = bodyField,
+                    sendAtEpochMs = preset.targetEpochMs,
+                    label = preset.label,
+                    onScheduled = onNavigateBack
+                )
+            }
+        )
     }
 }

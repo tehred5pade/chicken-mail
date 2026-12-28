@@ -132,6 +132,9 @@ class GmailApiClient(
                     var isFlagged = false
                     var hasAttachments = false
                     var threadSubject = "(No subject)"
+                    var threadUnsub = com.chicken.mail.data.privacy.UnsubscribeInfo()
+                    var threadTrackers = 0
+                    var threadHasPgp = false
 
                     for (m in 0 until msgsJson.length()) {
                         val msgObj = msgsJson.getJSONObject(m)
@@ -147,16 +150,27 @@ class GmailApiClient(
                         val subject = headers["subject"].orEmpty().ifBlank { threadSubject }
                         if (m == 0) threadSubject = subject
 
+                        val unsub = com.chicken.mail.data.privacy.UnsubscribeClient.parseHeaders(
+                            headers["list-unsubscribe"],
+                            headers["list-unsubscribe-post"]
+                        )
+                        if (unsub.hasUnsubscribe) threadUnsub = unsub
+
                         val fromRaw = headers["from"].orEmpty()
                         val (senderName, senderEmail) = parseEmailAddress(fromRaw)
                         val toRaw = headers["to"].orEmpty()
 
                         val (rawText, isHtml, attachments) = extractBodyAndAttachments(payload)
                         if (attachments.isNotEmpty()) hasAttachments = true
-                        val cleaned = EmailTextCleaner.cleanForChat(
-                            rawText.ifBlank { msgObj.optString("snippet") },
-                            isHtml = isHtml
+                        val sanitized = com.chicken.mail.data.privacy.EmailPrivacySanitizer.sanitizeHtmlAndText(
+                            rawBody = rawText.ifBlank { msgObj.optString("snippet") },
+                            isHtml = isHtml,
+                            stripTrackers = true
                         )
+                        val cleaned = EmailTextCleaner.cleanForChat(sanitized.sanitizedText, isHtml = isHtml)
+                        val pgp = com.chicken.mail.data.privacy.OpenPgpHelper.inspectBody(cleaned.chatBody)
+                        threadTrackers += sanitized.blockedTrackersCount
+                        if (pgp.isEncrypted || pgp.isSigned) threadHasPgp = true
 
                         val isFromMe = senderEmail.equals(account.emailAddress, ignoreCase = true) ||
                             labelIds.contains("SENT")
@@ -175,7 +189,11 @@ class GmailApiClient(
                             timestamp = internalDate,
                             isFromMe = isFromMe,
                             isRead = !labelIds.contains("UNREAD"),
-                            attachmentNames = attachments.joinToString(", ")
+                            attachmentNames = attachments.joinToString(", "),
+                            remoteImageUrls = sanitized.blockedRemoteImageUrls.joinToString("\n"),
+                            trackersBlockedCount = sanitized.blockedTrackersCount,
+                            isPgpEncrypted = pgp.isEncrypted,
+                            isPgpSigned = pgp.isSigned
                         )
                     }
 
@@ -200,7 +218,13 @@ class GmailApiClient(
                         isFlagged = isFlagged,
                         folder = MailFolder.INBOX,
                         messageCount = threadMessages.size,
-                        hasAttachments = hasAttachments
+                        hasAttachments = hasAttachments,
+                        unsubscribeUrl = threadUnsub.httpUrl,
+                        unsubscribeMailto = threadUnsub.mailtoAddress,
+                        unsubscribeOneClick = threadUnsub.supportsOneClickPost,
+                        isNewsletter = threadUnsub.hasUnsubscribe,
+                        trackersBlockedCount = threadTrackers,
+                        hasPgpEncryption = threadHasPgp
                     )
                     parsedMessages += threadMessages
                 }

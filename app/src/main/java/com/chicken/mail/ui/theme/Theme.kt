@@ -2,6 +2,7 @@ package com.chicken.mail.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -15,7 +16,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-// Gmail-inspired Material 3 Light & Dark palettes (used when Material You dynamic color is off or < API 31)
 private val ChickenLightColorScheme = lightColorScheme(
     primary = Color(0xFF0B57D0),
     onPrimary = Color(0xFFFFFFFF),
@@ -72,6 +72,16 @@ private val ChickenDarkColorScheme = darkColorScheme(
     outlineVariant = Color(0xFF444746)
 )
 
+private fun ColorScheme.toTrueAmoledBlack(): ColorScheme = copy(
+    background = Color(0xFF000000),
+    surface = Color(0xFF000000),
+    surfaceContainerLowest = Color(0xFF000000),
+    surfaceContainerLow = Color(0xFF0B0B0D),
+    surfaceContainer = Color(0xFF111214),
+    surfaceContainerHigh = Color(0xFF18191C),
+    surfaceContainerHighest = Color(0xFF222428)
+)
+
 private val ChickenTypography = Typography(
     titleLarge = TextStyle(
         fontWeight = FontWeight.SemiBold,
@@ -104,15 +114,22 @@ private val ChickenTypography = Typography(
 fun ChickenTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = true,
+    amoledBlack: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = when {
+    val baseScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
         darkTheme -> ChickenDarkColorScheme
         else -> ChickenLightColorScheme
+    }
+
+    val colorScheme = if (darkTheme && amoledBlack) {
+        baseScheme.toTrueAmoledBlack()
+    } else {
+        baseScheme
     }
 
     MaterialTheme(

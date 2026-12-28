@@ -1,20 +1,35 @@
 # Chicken — Text-Message Style Unified Email App for Android
 
-**Chicken** is an open-source Material 3 (Material You) Android email client inspired by Gmail's inbox look and feel, designed so clicking any email thread opens it like a **text message conversation**.
+**Chicken** is an open-source, local-first Material 3 (Material You) Android email client inspired by Gmail's inbox look and feel, designed so clicking any email thread opens it like a **text message conversation**.
 
 ## Features
+### Messaging & Unified Inbox
 - **Black Silkie Chicken Icon**: Custom adaptive, round, and Android 13+ monochrome launcher & status bar icons.
-- **Gmail-Style Material 3 Unified Inbox**: Floating pill search bar, navigation drawer, swipe-to-read/delete gestures with Undo, star/flag toggles, pull-to-refresh, and Material You dynamic color.
-- **Unify Multiple Email Accounts**: Combine Gmail, Outlook/Hotmail, Yahoo, iCloud, Fastmail, and custom IMAP/SMTP addresses into one chronological **All Inboxes** list with color-coded account badges.
-- **Text-Message Thread Layout**: Incoming and outgoing chat bubbles, date divider pills, automatic HTML/signature/quoted-reply cleanup with an expandable **"Show quoted email"** toggle, and an SMS-style bottom reply bar.
-- **Customizable Push Notifications & Quick Responses**:
-  - **Instant Push via IMAP IDLE (RFC 2177)** with 10-minute `NOOP` keep-alive heartbeat and automatic Wi-Fi/cellular reconnect—no third-party cloud server required.
-  - Configurable refresh intervals in Settings: **Instant Push (IMAP IDLE)**, **15 min**, **30 min**, **1 hour**, **2 hours**, **4 hours**, or **Manual only**.
-  - Pick and reorder up to 3 notification shade action buttons: **Reply**, **Mark Read**, **Flag**, **Delete**, and **Archive**.
-  - **Editable Quick Responses** in Settings—shown both as Android notification Direct Reply chips and above the chat thread composer.
+- **Text-Message Thread Layout**: Incoming & outgoing chat bubbles, date divider pills, automatic HTML/signature/quoted-reply cleanup with an expandable **"Show quoted email"** toggle, and an SMS-style bottom reply bar.
+- **Unified Multi-Account Inbox**: Combine Gmail, Outlook/Hotmail, Yahoo, iCloud, Fastmail, and custom IMAP/SMTP addresses into one chronological **All Inboxes** list with color-coded account indicators so you never accidentally reply from the wrong address.
+- **Material 3 & True AMOLED Black (`#000000`)**: Pair Material You dynamic color with a pitch-black OLED dark mode toggle.
+
+### Privacy & Security
+- **Local-First Architecture**: Connects directly from your device to IMAP/SMTP (or Gmail API) with zero third-party mail cloud proxy.
+- **Tracker & Spy Pixel Blocking**: Automatically strips 1x1 spy pixels and URL tracking parameters (`utm_*`, `fbclid`, `gclid`, `mc_cid`, `_hsenc`, etc.), and blocks remote images by default with a one-tap **Load blocked images** button.
+- **OpenPGP Support (OpenKeychain)**: Detects PGP encrypted & signed messages with one-tap decrypt/verify and compose encryption via OpenKeychain.
+
+### Inbox Triage & Productivity
+- **Sender Screener / Gatekeeper**: Optionally hold first-time senders in a dedicated Screener queue to **Approve → Inbox**, **Route → Newsletters**, or **Block Forever**.
+- **Customizable Swipe Gestures**: Configure Swipe Right and Swipe Left independently in Settings (Archive, Delete, Snooze, Mark Read/Unread, Flag/Star, or Off).
+- **Snooze, Send Later, & Undo Send**: Defer conversations to resurface later, schedule outgoing replies/emails via WorkManager, and set a 5–30s Undo Send cancellation window.
+- **One-Tap Unsubscribe & Newsletter Grouping**: Parses `List-Unsubscribe` and RFC 8058 one-click headers for prominent one-tap unsubscribe, plus a dedicated **Newsletters & Feeds** view with optional auto-bundling.
+
+### Smart & Optional AI Tools (Zero Subscription)
+- **Thread Summaries & Action Extraction**: Condense threads into bullet points and extract concrete next steps, bill amounts, and booking dates/confirmation codes.
+- **Free On-Device Extractor + BYOK**: Works offline with zero API key out of the box, or bring your own API key (Gemini, OpenAI, Claude) or local **Ollama** endpoint directly from your device.
+
+### Android-Native Polish
+- **Actionable Push Notifications & IMAP IDLE**: Instant push via IMAP IDLE with 10-minute `NOOP` keep-alive heartbeat, network-handoff reconnect, battery optimization helper, customizable notification shade actions (Reply, Mark Read, Flag, Delete, Archive), editable quick responses, and configurable polling intervals.
+- **Scrollable Home Screen Widget**: Check your unified inbox and one-tap **Archive (✓)** messages right from your home screen without opening the app.
 
 ## Quick Setup (Android APK)
-1. Download **[Chicken-v0.1.apk](https://github.com/tehred5pade/chicken-mail/raw/apk-releases/Chicken-v0.1.apk)** (or visit the [Releases](https://github.com/tehred5pade/chicken-mail/releases/tag/v0.1) page) and install it on Android 8.0+.
+1. Download **[Chicken-v0.2.apk](https://github.com/tehred5pade/chicken-mail/raw/apk-releases/Chicken-v0.2.apk)** (or visit the [Releases](https://github.com/tehred5pade/chicken-mail/releases) page) and install it on Android 8.0+.
 2. Tap **Connect your first email**.
 3. **For Gmail** (no Google Cloud setup required):
    - Leave **Gmail (App Password)** selected (`imap.gmail.com:993` / `smtp.gmail.com:465`).
@@ -24,10 +39,4 @@
 ## Build from Source
 ```bash
 ./gradlew testDebugUnitTest assembleDebug
-```
-
-### Optional: Building with Gmail OAuth 2.0 (PKCE)
-If you want to distribute a custom build with Google OAuth 2.0 instead of App Passwords, pass your Android OAuth Client ID at build time:
-```bash
-./gradlew assembleRelease -PCHICKEN_GMAIL_CLIENT_ID=YOUR_CLIENT_ID.apps.googleusercontent.com
 ```

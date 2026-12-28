@@ -84,6 +84,9 @@ class ImapSmtpClient(
                 val threadFlagged = mutableMapOf<String, Boolean>()
                 val threadUnread = mutableMapOf<String, Boolean>()
                 val threadAttachments = mutableMapOf<String, Boolean>()
+                val threadUnsub = mutableMapOf<String, com.chicken.mail.data.privacy.UnsubscribeInfo>()
+                val threadTrackers = mutableMapOf<String, Int>()
+                val threadPgp = mutableMapOf<String, Boolean>()
 
                 for (msg in fetched) {
                     val rawSubject = msg.subject?.trim().orEmpty().ifBlank { "(No subject)" }
@@ -98,8 +101,20 @@ class ImapSmtpClient(
                         ?.joinToString(", ") { it.address }
                         .orEmpty()
 
+                    val unsubHeader = msg.getHeader("List-Unsubscribe")?.firstOrNull()
+                    val unsubPostHeader = msg.getHeader("List-Unsubscribe-Post")?.firstOrNull()
+                    val unsubInfo = com.chicken.mail.data.privacy.UnsubscribeClient.parseHeaders(unsubHeader, unsubPostHeader)
+                    if (unsubInfo.hasUnsubscribe) threadUnsub[threadId] = unsubInfo
+
                     val (rawBody, isHtml, attachments) = extractContent(msg)
-                    val cleaned = EmailTextCleaner.cleanForChat(rawBody, isHtml = isHtml)
+                    val sanitized = com.chicken.mail.data.privacy.EmailPrivacySanitizer.sanitizeHtmlAndText(
+                        rawBody = rawBody,
+                        isHtml = isHtml,
+                        stripTrackers = true
+                    )
+                    val cleaned = EmailTextCleaner.cleanForChat(sanitized.sanitizedText, isHtml = isHtml)
+                    val pgp = com.chicken.mail.data.privacy.OpenPgpHelper.inspectBody(cleaned.chatBody)
+
                     val isRead = msg.flags.contains(Flags.Flag.SEEN)
                     val isStarred = msg.flags.contains(Flags.Flag.FLAGGED)
                     val timestamp = msg.sentDate?.time ?: msg.receivedDate?.time ?: System.currentTimeMillis()
@@ -120,13 +135,19 @@ class ImapSmtpClient(
                         timestamp = timestamp,
                         isFromMe = isFromMe,
                         isRead = isRead,
-                        attachmentNames = attachments.joinToString(", ")
+                        attachmentNames = attachments.joinToString(", "),
+                        remoteImageUrls = sanitized.blockedRemoteImageUrls.joinToString("\n"),
+                        trackersBlockedCount = sanitized.blockedTrackersCount,
+                        isPgpEncrypted = pgp.isEncrypted,
+                        isPgpSigned = pgp.isSigned
                     )
 
                     grouped.getOrPut(threadId) { mutableListOf() }.add(emailMessage)
                     if (!isRead) threadUnread[threadId] = true
                     if (isStarred) threadFlagged[threadId] = true
                     if (attachments.isNotEmpty()) threadAttachments[threadId] = true
+                    threadTrackers[threadId] = (threadTrackers[threadId] ?: 0) + sanitized.blockedTrackersCount
+                    if (pgp.isEncrypted || pgp.isSigned) threadPgp[threadId] = true
                 }
 
                 inbox.close(false)
@@ -142,6 +163,7 @@ class ImapSmtpClient(
                     val participants = msgs.map { if (it.isFromMe) "Me" else it.senderName }
                         .distinct()
                         .joinToString(", ")
+                    val unsub = threadUnsub[threadId]
 
                     threads += EmailThread(
                         id = threadId,
@@ -157,7 +179,13 @@ class ImapSmtpClient(
                         isFlagged = threadFlagged[threadId] == true,
                         folder = MailFolder.INBOX,
                         messageCount = msgs.size,
-                        hasAttachments = threadAttachments[threadId] == true
+                        hasAttachments = threadAttachments[threadId] == true,
+                        unsubscribeUrl = unsub?.httpUrl.orEmpty(),
+                        unsubscribeMailto = unsub?.mailtoAddress.orEmpty(),
+                        unsubscribeOneClick = unsub?.supportsOneClickPost == true,
+                        isNewsletter = unsub?.hasUnsubscribe == true,
+                        trackersBlockedCount = threadTrackers[threadId] ?: 0,
+                        hasPgpEncryption = threadPgp[threadId] == true
                     )
                     allMessages += msgs
                 }

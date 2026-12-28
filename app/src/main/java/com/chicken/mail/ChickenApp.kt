@@ -76,10 +76,14 @@ class ChickenApp : Application() {
             settingsRepository = settingsRepository,
             gmailApiClient = gmailApiClient,
             imapSmtpClient = imapClient,
-            notificationManager = notificationManager
+            notificationManager = notificationManager,
+            onInboxChanged = {
+                com.chicken.mail.widget.ChickenInboxWidgetProvider.notifyAllWidgets(this)
+            }
         )
 
         notificationManager.createChannels()
+        syncScheduler.ensurePeriodicTriageWorker()
 
         appScope.launch {
             // Ensure no fake/demo accounts remain from earlier builds

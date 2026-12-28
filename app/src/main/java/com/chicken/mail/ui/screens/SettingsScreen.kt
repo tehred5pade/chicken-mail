@@ -1,5 +1,9 @@
 package com.chicken.mail.ui.screens
 
+import android.content.Context
+import android.content.Intent
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,17 +26,21 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Swipe
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,11 +63,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.chicken.mail.data.model.AiProvider
+import com.chicken.mail.data.model.AppSettings
 import com.chicken.mail.data.model.NotificationQuickAction
 import com.chicken.mail.data.model.RefreshInterval
+import com.chicken.mail.data.model.SwipeAction
+import com.chicken.mail.data.privacy.OpenPgpHelper
 import com.chicken.mail.ui.components.ChickenLogo
 import com.chicken.mail.ui.viewmodel.MailViewModel
 
@@ -71,13 +85,27 @@ fun SettingsScreen(
     onAddAccount: () -> Unit,
     onNavigateBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
 
     var showIntervalDialog by remember { mutableStateOf(false) }
+    var showSwipeRightDialog by remember { mutableStateOf(false) }
+    var showSwipeLeftDialog by remember { mutableStateOf(false) }
+    var showAiProviderDialog by remember { mutableStateOf(false) }
     var editingQuickResponseIndex by remember { mutableStateOf<Int?>(null) }
     var showAddQuickResponseDialog by remember { mutableStateOf(false) }
     var quickResponseDraft by remember { mutableStateOf("") }
+
+    var aiKeyInput by remember { mutableStateOf(viewModel.getStoredAiApiKey()) }
+    var aiModelInput by remember(settings.aiModelName) { mutableStateOf(settings.aiModelName) }
+    var aiBaseUrlInput by remember(settings.aiCustomBaseUrl) { mutableStateOf(settings.aiCustomBaseUrl) }
+
+    val openKeychainInstalled = remember(context) { OpenPgpHelper.isOpenKeychainInstalled(context) }
+    val ignoringBatteryOpt = remember(context) {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+    }
 
     Scaffold(
         topBar = {
@@ -99,29 +127,17 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // Section 1: Push Notifications & Refresh Frequency
-            SettingsSectionCard(title = "Push Notifications & Refresh") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Push Notifications", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "Alert immediately when new emails arrive in any unified inbox",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+            // 1. Push Notifications & Refresh Schedule
+            SettingsSectionCard(title = "Push Notifications & Reliable Sync") {
+                SettingToggleRow(
+                    title = "Push Notifications",
+                    subtitle = "Alert immediately when new emails arrive in any unified inbox",
+                    checked = settings.pushNotificationsEnabled,
+                    onCheckedChange = { enabled ->
+                        if (enabled) onRequestNotificationPermission()
+                        viewModel.setPushNotificationsEnabled(enabled)
                     }
-                    Switch(
-                        checked = settings.pushNotificationsEnabled,
-                        onCheckedChange = { enabled ->
-                            if (enabled) onRequestNotificationPermission()
-                            viewModel.setPushNotificationsEnabled(enabled)
-                        }
-                    )
-                }
+                )
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
@@ -133,11 +149,7 @@ fun SettingsScreen(
                         .padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        Icons.Outlined.Schedule,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+                    Icon(Icons.Outlined.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Refresh / Push Frequency", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
@@ -151,25 +163,206 @@ fun SettingsScreen(
 
                 Spacer(Modifier.height(8.dp))
 
-                FilledTonalButton(
-                    onClick = {
-                        onRequestNotificationPermission()
-                        viewModel.sendTestPushNotification()
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Outlined.NotificationsActive, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Send Test Push Notification")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    FilledTonalButton(
+                        onClick = {
+                            onRequestNotificationPermission()
+                            viewModel.sendTestPushNotification()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Outlined.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Test Push")
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Outlined.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (ignoringBatteryOpt) "Battery OK" else "Battery Push")
+                    }
                 }
             }
 
-            // Section 2: Customizable Notification Quick Actions (Read, Flag, Delete, Reply, Archive)
+            // 2. Privacy & Security
+            SettingsSectionCard(
+                title = "Privacy & Security",
+                subtitle = "Local-first: connects directly from your phone to IMAP/SMTP with zero third-party mail cloud."
+            ) {
+                SettingToggleRow(
+                    title = "Tracker & Spy Pixel Blocking",
+                    subtitle = "Automatically strip invisible spy pixels and URL tracking parameters (utm_*, fbclid, etc.)",
+                    checked = settings.stripTrackersAndPixels,
+                    onCheckedChange = viewModel::setStripTrackers
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                SettingToggleRow(
+                    title = "Block Remote Images by Default",
+                    subtitle = "Prevent remote image pings until you tap Load Images in a message",
+                    checked = settings.blockRemoteImages,
+                    onCheckedChange = viewModel::setBlockRemoteImages
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("OpenPGP Encryption (OpenKeychain)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = if (openKeychainInstalled) "OpenKeychain detected — PGP decrypt & encrypt active" else "Optional: install OpenKeychain for end-to-end PGP encryption",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (!openKeychainInstalled) {
+                        TextButton(onClick = {
+                            runCatching { context.startActivity(OpenPgpHelper.buildInstallOpenKeychainIntent()) }
+                        }) { Text("Get App") }
+                    }
+                }
+            }
+
+            // 3. Inbox Triage, Screener, Swipes, Undo Send
+            SettingsSectionCard(title = "Inbox Triage & Productivity") {
+                SettingToggleRow(
+                    title = "Sender Screener / Gatekeeper",
+                    subtitle = "Hold first-time senders in the Screener queue until you approve or block them",
+                    checked = settings.senderScreenerEnabled,
+                    onCheckedChange = viewModel::setSenderScreenerEnabled
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                SettingToggleRow(
+                    title = "Auto-Bundle Newsletters",
+                    subtitle = "Automatically route emails with List-Unsubscribe headers into Newsletters & Feeds",
+                    checked = settings.autoBundleNewsletters,
+                    onCheckedChange = viewModel::setAutoBundleNewsletters
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { showSwipeRightDialog = true }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.Swipe, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text("Swipe Right Action", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(settings.swipeRightAction.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { showSwipeLeftDialog = true }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.Swipe, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text("Swipe Left Action", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(settings.swipeLeftAction.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                Text("Undo Send Delay", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppSettings.UNDO_SEND_OPTIONS.forEach { sec ->
+                        FilterChip(
+                            selected = settings.undoSendDelaySeconds == sec,
+                            onClick = { viewModel.setUndoSendDelaySeconds(sec) },
+                            label = { Text(if (sec == 0) "Off" else "${sec}s") }
+                        )
+                    }
+                }
+            }
+
+            // 4. Smart & Optional AI Tools (Free On-Device or BYOK)
+            SettingsSectionCard(
+                title = "Smart & Optional AI Tools",
+                subtitle = "Zero subscription. Works free on-device for summaries, bills & dates, or plug in your own API key / local Ollama server."
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { showAiProviderDialog = true }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text("Intelligence Engine", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(settings.aiProvider.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+
+                if (settings.aiProvider != AiProvider.ON_DEVICE_ONLY) {
+                    Spacer(Modifier.height(10.dp))
+                    if (settings.aiProvider.requiresApiKey) {
+                        OutlinedTextField(
+                            value = aiKeyInput,
+                            onValueChange = { aiKeyInput = it },
+                            label = { Text("Your ${settings.aiProvider.name} API Key (encrypted)") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    OutlinedTextField(
+                        value = aiModelInput,
+                        onValueChange = { aiModelInput = it },
+                        label = { Text("Model name (default: ${settings.aiProvider.defaultModel})") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (settings.aiProvider == AiProvider.LOCAL_OLLAMA) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = aiBaseUrlInput,
+                            onValueChange = { aiBaseUrlInput = it },
+                            label = { Text("Local Endpoint URL") },
+                            placeholder = { Text(settings.aiProvider.defaultEndpoint) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    FilledTonalButton(
+                        onClick = {
+                            viewModel.saveAiApiKey(aiKeyInput)
+                            viewModel.setAiModelName(aiModelInput)
+                            viewModel.setAiCustomBaseUrl(aiBaseUrlInput)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Save AI Settings") }
+                }
+            }
+
+            // 5. Notification Quick Actions (up to 3)
             SettingsSectionCard(
                 title = "Notification Quick Actions",
                 subtitle = "Choose up to ${NotificationQuickAction.MAX_NOTIFICATION_ACTIONS} action buttons shown on incoming email notifications and reorder them."
             ) {
-                // Live mini notification preview
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -210,9 +403,7 @@ fun SettingsScreen(
                     val canToggleOn = isSelected || selectedList.size < NotificationQuickAction.MAX_NOTIFICATION_ACTIONS
 
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Checkbox(
@@ -229,11 +420,7 @@ fun SettingsScreen(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(action.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text(
-                                action.description,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Text(action.description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (isSelected && selectedList.size > 1) {
                             IconButton(
@@ -265,16 +452,14 @@ fun SettingsScreen(
                 }
             }
 
-            // Section 3: Editable Quick Responses (used in Notification Direct Reply & Chat Thread)
+            // 6. Editable Quick Responses
             SettingsSectionCard(
                 title = "Editable Quick Responses",
                 subtitle = "Shown as one-tap reply chips inside push notifications and at the bottom of chat threads."
             ) {
                 settings.quickResponses.forEachIndexed { idx, response ->
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Surface(
@@ -291,24 +476,16 @@ fun SettingsScreen(
                         IconButton(onClick = {
                             quickResponseDraft = response
                             editingQuickResponseIndex = idx
-                        }) {
-                            Icon(Icons.Outlined.Edit, contentDescription = "Edit response")
-                        }
+                        }) { Icon(Icons.Outlined.Edit, contentDescription = "Edit response") }
                         IconButton(onClick = {
                             val updated = settings.quickResponses.toMutableList().apply { removeAt(idx) }
                             viewModel.setQuickResponses(updated)
                         }) {
-                            Icon(
-                                Icons.Outlined.Delete,
-                                contentDescription = "Delete response",
-                                tint = MaterialTheme.colorScheme.error
-                            )
+                            Icon(Icons.Outlined.Delete, contentDescription = "Delete response", tint = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
-
                 Spacer(Modifier.height(6.dp))
-
                 OutlinedButton(
                     onClick = {
                         quickResponseDraft = ""
@@ -323,60 +500,52 @@ fun SettingsScreen(
                 }
             }
 
-            // Section 4: Unified Accounts
+            // 7. Unified Accounts
             SettingsSectionCard(
                 title = "Unified Accounts (${accounts.size})",
                 subtitle = "All enabled accounts merge automatically into All Inboxes."
             ) {
                 accounts.forEach { account ->
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 6.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(12.dp)
-                                .clip(CircleShape)
-                                .background(Color(account.colorHex))
-                        )
+                        Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(Color(account.colorHex)))
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(account.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "${account.emailAddress} · ${account.providerType.name}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Text("${account.emailAddress} · ${account.providerType.name}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Switch(
-                            checked = account.enabled,
-                            onCheckedChange = { viewModel.toggleAccountEnabled(account, it) }
-                        )
+                        Switch(checked = account.enabled, onCheckedChange = { viewModel.toggleAccountEnabled(account, it) })
                         IconButton(onClick = { viewModel.removeAccount(account.id) }) {
-                            Icon(
-                                Icons.Outlined.Delete,
-                                contentDescription = "Remove account",
-                                tint = MaterialTheme.colorScheme.error
-                            )
+                            Icon(Icons.Outlined.Delete, contentDescription = "Remove account", tint = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
-
                 Spacer(Modifier.height(6.dp))
-                OutlinedButton(
-                    onClick = onAddAccount,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                OutlinedButton(onClick = onAddAccount, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Outlined.PersonAdd, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text("Add Email Address")
                 }
             }
 
-            // Section 5: Messaging & Material You Preferences
-            SettingsSectionCard(title = "Chat Layout & Theme") {
+            // 8. Appearance & Chat Layout (including True AMOLED Black)
+            SettingsSectionCard(title = "Chat Layout & Material 3 Theme") {
+                SettingToggleRow(
+                    title = "True AMOLED Black Dark Mode",
+                    subtitle = "Pitch-black (#000000) surfaces for OLED screens in dark mode",
+                    checked = settings.amoledBlackDarkTheme,
+                    onCheckedChange = viewModel::setAmoledBlack
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                SettingToggleRow(
+                    title = "Material You Dynamic Color",
+                    subtitle = "Match wallpaper colors on Android 12+ (off = classic Gmail palette)",
+                    checked = settings.dynamicMaterialYouColor,
+                    onCheckedChange = viewModel::setDynamicColor
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
                 SettingToggleRow(
                     title = "Show quick reply chips in chat",
                     subtitle = "Display editable quick replies above the text reply box",
@@ -389,13 +558,6 @@ fun SettingsScreen(
                     subtitle = "Hide 'On Mon... wrote:' blocks so emails read like SMS",
                     checked = settings.collapseQuotedText,
                     onCheckedChange = viewModel::setCollapseQuotedText
-                )
-                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                SettingToggleRow(
-                    title = "Material You Dynamic Color",
-                    subtitle = "Match wallpaper colors on Android 12+ (off = classic Gmail palette)",
-                    checked = settings.dynamicMaterialYouColor,
-                    onCheckedChange = viewModel::setDynamicColor
                 )
             }
 
@@ -411,9 +573,7 @@ fun SettingsScreen(
                 Column {
                     RefreshInterval.entries.forEach { interval ->
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
                                 .clickable {
                                     viewModel.setRefreshInterval(interval)
                                     showIntervalDialog = false
@@ -421,29 +581,92 @@ fun SettingsScreen(
                                 .padding(vertical = 8.dp, horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            RadioButton(
-                                selected = interval == settings.refreshInterval,
-                                onClick = {
-                                    viewModel.setRefreshInterval(interval)
-                                    showIntervalDialog = false
-                                }
-                            )
+                            RadioButton(selected = interval == settings.refreshInterval, onClick = {
+                                viewModel.setRefreshInterval(interval)
+                                showIntervalDialog = false
+                            })
                             Spacer(Modifier.width(8.dp))
                             Column {
                                 Text(interval.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                Text(
-                                    interval.subtitle,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Text(interval.subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
                 }
             },
+            confirmButton = { TextButton(onClick = { showIntervalDialog = false }) { Text("Done") } }
+        )
+    }
+
+    if (showSwipeRightDialog || showSwipeLeftDialog) {
+        val isRight = showSwipeRightDialog
+        val current = if (isRight) settings.swipeRightAction else settings.swipeLeftAction
+        AlertDialog(
+            onDismissRequest = {
+                showSwipeRightDialog = false
+                showSwipeLeftDialog = false
+            },
+            title = { Text(if (isRight) "Swipe Right Action" else "Swipe Left Action") },
+            text = {
+                Column {
+                    SwipeAction.entries.forEach { action ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    if (isRight) viewModel.setSwipeRightAction(action) else viewModel.setSwipeLeftAction(action)
+                                    showSwipeRightDialog = false
+                                    showSwipeLeftDialog = false
+                                }
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = action == current, onClick = {
+                                if (isRight) viewModel.setSwipeRightAction(action) else viewModel.setSwipeLeftAction(action)
+                                showSwipeRightDialog = false
+                                showSwipeLeftDialog = false
+                            })
+                            Spacer(Modifier.width(8.dp))
+                            Text(action.label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            },
             confirmButton = {
-                TextButton(onClick = { showIntervalDialog = false }) { Text("Done") }
+                TextButton(onClick = {
+                    showSwipeRightDialog = false
+                    showSwipeLeftDialog = false
+                }) { Text("Close") }
             }
+        )
+    }
+
+    if (showAiProviderDialog) {
+        AlertDialog(
+            onDismissRequest = { showAiProviderDialog = false },
+            title = { Text("Choose Intelligence Engine") },
+            text = {
+                Column {
+                    AiProvider.entries.forEach { provider ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    viewModel.setAiProvider(provider)
+                                    showAiProviderDialog = false
+                                }
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = provider == settings.aiProvider, onClick = {
+                                viewModel.setAiProvider(provider)
+                                showAiProviderDialog = false
+                            })
+                            Spacer(Modifier.width(8.dp))
+                            Text(provider.label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAiProviderDialog = false }) { Text("Close") } }
         )
     }
 

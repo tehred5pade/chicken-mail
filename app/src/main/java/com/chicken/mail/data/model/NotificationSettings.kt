@@ -102,6 +102,69 @@ enum class NotificationQuickAction(
     }
 }
 
+/**
+ * Customizable swipe gesture actions for inbox list rows.
+ */
+enum class SwipeAction(val label: String) {
+    TOGGLE_READ("Mark Read / Unread"),
+    ARCHIVE("Archive"),
+    DELETE("Delete"),
+    SNOOZE("Snooze"),
+    FLAG("Flag / Star"),
+    NONE("Off");
+
+    companion object {
+        fun fromName(name: String?, fallback: SwipeAction): SwipeAction =
+            entries.firstOrNull { it.name == name } ?: fallback
+    }
+}
+
+/**
+ * Optional subscription-free AI provider: pure on-device extractor or Bring-Your-Own-Key (BYOK).
+ */
+enum class AiProvider(
+    val label: String,
+    val defaultModel: String,
+    val defaultEndpoint: String,
+    val requiresApiKey: Boolean
+) {
+    ON_DEVICE_ONLY(
+        label = "On-Device Extractor (Free, Offline)",
+        defaultModel = "local-heuristics",
+        defaultEndpoint = "",
+        requiresApiKey = false
+    ),
+    GEMINI(
+        label = "Google Gemini (BYOK)",
+        defaultModel = "gemini-2.5-flash",
+        defaultEndpoint = "https://generativelanguage.googleapis.com/v1beta",
+        requiresApiKey = true
+    ),
+    OPENAI(
+        label = "OpenAI (BYOK)",
+        defaultModel = "gpt-4o-mini",
+        defaultEndpoint = "https://api.openai.com/v1",
+        requiresApiKey = true
+    ),
+    ANTHROPIC(
+        label = "Anthropic Claude (BYOK)",
+        defaultModel = "claude-3-5-haiku-latest",
+        defaultEndpoint = "https://api.anthropic.com/v1",
+        requiresApiKey = true
+    ),
+    LOCAL_OLLAMA(
+        label = "Local Ollama / OpenAI-Compatible",
+        defaultModel = "llama3.2",
+        defaultEndpoint = "http://192.168.1.100:11434/v1",
+        requiresApiKey = false
+    );
+
+    companion object {
+        fun fromName(name: String?): AiProvider =
+            entries.firstOrNull { it.name == name } ?: ON_DEVICE_ONLY
+    }
+}
+
 data class AppSettings(
     val pushNotificationsEnabled: Boolean = true,
     val refreshInterval: RefreshInterval = RefreshInterval.INSTANT_PUSH,
@@ -110,6 +173,17 @@ data class AppSettings(
     val showQuickRepliesInChat: Boolean = true,
     val collapseQuotedText: Boolean = true,
     val dynamicMaterialYouColor: Boolean = true,
+    val amoledBlackDarkTheme: Boolean = false,
+    val blockRemoteImages: Boolean = true,
+    val stripTrackersAndPixels: Boolean = true,
+    val senderScreenerEnabled: Boolean = false,
+    val autoBundleNewsletters: Boolean = false,
+    val swipeRightAction: SwipeAction = SwipeAction.TOGGLE_READ,
+    val swipeLeftAction: SwipeAction = SwipeAction.DELETE,
+    val undoSendDelaySeconds: Int = 5,
+    val aiProvider: AiProvider = AiProvider.ON_DEVICE_ONLY,
+    val aiModelName: String = "",
+    val aiCustomBaseUrl: String = "",
     val gmailOAuthClientId: String = ""
 ) {
     companion object {
@@ -119,5 +193,6 @@ data class AppSettings(
             "On it — will follow up shortly.",
             "Can we chat later today?"
         )
+        val UNDO_SEND_OPTIONS = listOf(0, 5, 10, 20, 30)
     }
 }

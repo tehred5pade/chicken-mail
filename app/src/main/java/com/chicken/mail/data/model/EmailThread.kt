@@ -9,7 +9,10 @@ enum class MailFolder {
     INBOX,
     SENT,
     ARCHIVE,
-    TRASH
+    TRASH,
+    SNOOZED,
+    NEWSLETTERS,
+    SCREENER
 }
 
 @Entity(
@@ -42,7 +45,14 @@ data class EmailThread(
     val isFlagged: Boolean = false,
     val folder: MailFolder = MailFolder.INBOX,
     val messageCount: Int = 1,
-    val hasAttachments: Boolean = false
+    val hasAttachments: Boolean = false,
+    val snoozedUntilEpochMs: Long = 0L,
+    val unsubscribeUrl: String = "",
+    val unsubscribeMailto: String = "",
+    val unsubscribeOneClick: Boolean = false,
+    val isNewsletter: Boolean = false,
+    val trackersBlockedCount: Int = 0,
+    val hasPgpEncryption: Boolean = false
 )
 
 /**

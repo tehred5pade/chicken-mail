@@ -1,5 +1,7 @@
 package com.chicken.mail.data.repository
 
+import com.chicken.mail.data.ai.ThreadInsights
+import com.chicken.mail.data.ai.ThreadIntelligenceEngine
 import com.chicken.mail.data.local.CredentialStore
 import com.chicken.mail.data.local.EmailDao
 import com.chicken.mail.data.local.SettingsRepository
@@ -8,7 +10,12 @@ import com.chicken.mail.data.model.EmailMessage
 import com.chicken.mail.data.model.EmailThread
 import com.chicken.mail.data.model.MailFolder
 import com.chicken.mail.data.model.ProviderType
+import com.chicken.mail.data.model.ScheduledMessage
+import com.chicken.mail.data.model.ScheduledSendStatus
+import com.chicken.mail.data.model.ScreenedSender
+import com.chicken.mail.data.model.ScreenerDecision
 import com.chicken.mail.data.model.ThreadWithAccount
+import com.chicken.mail.data.privacy.UnsubscribeClient
 import com.chicken.mail.data.remote.GmailApiClient
 import com.chicken.mail.data.remote.ImapSmtpClient
 import com.chicken.mail.notifications.ChickenNotificationManager
@@ -27,11 +34,19 @@ class MailRepository(
     private val settingsRepository: SettingsRepository,
     private val gmailApiClient: GmailApiClient,
     private val imapSmtpClient: ImapSmtpClient,
-    private val notificationManager: ChickenNotificationManager
+    private val notificationManager: ChickenNotificationManager,
+    private val intelligenceEngine: ThreadIntelligenceEngine = ThreadIntelligenceEngine(),
+    private val onInboxChanged: () -> Unit = {}
 ) {
     fun observeAccounts(): Flow<List<EmailAccount>> = dao.observeAccounts()
 
     fun observeTotalUnreadCount(): Flow<Int> = dao.observeTotalUnreadCount()
+
+    fun observeScreenerCount(): Flow<Int> = dao.observeScreenerCount()
+
+    fun observeSnoozedCount(): Flow<Int> = dao.observeSnoozedCount()
+
+    fun observeNewsletterCount(): Flow<Int> = dao.observeNewsletterCount()
 
     fun observeUnifiedInbox(folder: MailFolder): Flow<List<ThreadWithAccount>> =
         dao.observeUnifiedThreadsByFolder(folder).map { list -> list.map { it.toModel() } }
@@ -51,8 +66,14 @@ class MailRepository(
     fun observeMessages(threadId: String): Flow<List<EmailMessage>> =
         dao.observeMessagesForThread(threadId)
 
+    fun observeScreenedSenders(): Flow<List<ScreenedSender>> = dao.observeScreenedSenders()
+
+    fun observePendingScheduledMessages(): Flow<List<ScheduledMessage>> =
+        dao.observePendingScheduledMessages()
+
     suspend fun purgeDemoAccounts() {
         dao.deleteDemoAccounts()
+        onInboxChanged()
     }
 
     suspend fun addImapAccount(
@@ -86,6 +107,7 @@ class MailRepository(
         )
         credentialStore.savePassword(account.id, cleanPassword)
         dao.upsertAccount(account)
+        onInboxChanged()
         return Result.success(account)
     }
 
@@ -105,23 +127,22 @@ class MailRepository(
             colorHex = colorHex
         )
         credentialStore.saveAccessToken(account.id, accessToken)
-        if (!refreshToken.isNullOrBlank()) {
-            credentialStore.saveRefreshToken(account.id, refreshToken)
-        }
-        if (!oauthClientId.isNullOrBlank()) {
-            credentialStore.saveOAuthClientId(account.id, oauthClientId)
-        }
+        if (!refreshToken.isNullOrBlank()) credentialStore.saveRefreshToken(account.id, refreshToken)
+        if (!oauthClientId.isNullOrBlank()) credentialStore.saveOAuthClientId(account.id, oauthClientId)
         dao.upsertAccount(account)
+        onInboxChanged()
         return account
     }
 
     suspend fun removeAccount(accountId: String) {
         credentialStore.clearAccount(accountId)
         dao.deleteAccount(accountId)
+        onInboxChanged()
     }
 
     suspend fun toggleAccountEnabled(account: EmailAccount, enabled: Boolean) {
         dao.updateAccount(account.copy(enabled = enabled))
+        onInboxChanged()
     }
 
     suspend fun toggleAccountNotifications(account: EmailAccount, enabled: Boolean) {
@@ -138,10 +159,7 @@ class MailRepository(
             val client = when (account.providerType) {
                 ProviderType.GMAIL_OAUTH -> gmailApiClient
                 ProviderType.IMAP_SMTP -> imapSmtpClient
-                ProviderType.DEMO -> {
-                    dao.updateLastSync(account.id, System.currentTimeMillis())
-                    continue
-                }
+                ProviderType.DEMO -> continue
             }
 
             val existingIds = dao.getExistingMessageIds(account.id).toSet()
@@ -151,7 +169,11 @@ class MailRepository(
                 continue
             }
 
-            if (result.threads.isNotEmpty()) dao.upsertThreads(result.threads)
+            val routedThreads = result.threads.map { incoming ->
+                routeIncomingThread(incoming, settings.senderScreenerEnabled, settings.autoBundleNewsletters)
+            }
+
+            if (routedThreads.isNotEmpty()) dao.upsertThreads(routedThreads)
             if (result.messages.isNotEmpty()) dao.upsertMessages(result.messages)
             dao.updateLastSync(account.id, System.currentTimeMillis())
 
@@ -162,7 +184,9 @@ class MailRepository(
 
             if (notifyNewMail && settings.pushNotificationsEnabled && account.notificationsEnabled) {
                 for (msg in brandNewIncoming.take(5)) {
-                    val thread = result.threads.firstOrNull { it.id == msg.threadId } ?: continue
+                    val thread = routedThreads.firstOrNull { it.id == msg.threadId } ?: continue
+                    // Don't interrupt user with notifications for blocked or screened-out senders
+                    if (thread.folder == MailFolder.TRASH || thread.folder == MailFolder.SCREENER) continue
                     notificationManager.showIncomingEmailNotification(
                         account = account,
                         thread = thread,
@@ -172,7 +196,201 @@ class MailRepository(
                 }
             }
         }
+        onInboxChanged()
         return SyncSummary(totalNew, errors)
+    }
+
+    private suspend fun routeIncomingThread(
+        incoming: EmailThread,
+        screenerEnabled: Boolean,
+        autoBundleNewsletters: Boolean
+    ): EmailThread {
+        // Preserve local Snoozed / Archived / Trashed state if we already know this thread
+        val existing = dao.getThreadById(incoming.id)
+        if (existing != null && existing.folder != MailFolder.INBOX) {
+            return incoming.copy(
+                folder = existing.folder,
+                snoozedUntilEpochMs = existing.snoozedUntilEpochMs
+            )
+        }
+
+        val senderEmail = incoming.primarySenderEmail.lowercase()
+        val screened = dao.getScreenedSender(senderEmail)
+
+        val targetFolder = when {
+            screened?.decision == ScreenerDecision.BLOCKED -> MailFolder.TRASH
+            screened?.decision == ScreenerDecision.NEWSLETTER -> MailFolder.NEWSLETTERS
+            screened?.decision == ScreenerDecision.APPROVED ->
+                if (autoBundleNewsletters && incoming.isNewsletter) MailFolder.NEWSLETTERS else MailFolder.INBOX
+            screenerEnabled && existing == null -> {
+                dao.upsertScreenedSender(
+                    ScreenedSender(
+                        senderEmail = senderEmail,
+                        senderName = incoming.primarySenderName,
+                        decision = ScreenerDecision.PENDING
+                    )
+                )
+                MailFolder.SCREENER
+            }
+            autoBundleNewsletters && incoming.isNewsletter -> MailFolder.NEWSLETTERS
+            else -> MailFolder.INBOX
+        }
+
+        return incoming.copy(folder = targetFolder)
+    }
+
+    suspend fun decideScreenedSender(
+        senderEmail: String,
+        senderName: String,
+        decision: ScreenerDecision
+    ) {
+        val normalized = senderEmail.trim().lowercase()
+        dao.upsertScreenedSender(
+            ScreenedSender(
+                senderEmail = normalized,
+                senderName = senderName,
+                decision = decision,
+                updatedAtEpochMs = System.currentTimeMillis()
+            )
+        )
+        val destination = when (decision) {
+            ScreenerDecision.APPROVED -> MailFolder.INBOX
+            ScreenerDecision.NEWSLETTER -> MailFolder.NEWSLETTERS
+            ScreenerDecision.BLOCKED -> MailFolder.TRASH
+            ScreenerDecision.PENDING -> MailFolder.SCREENER
+        }
+        dao.moveScreenedThreadsBySender(normalized, destination)
+        onInboxChanged()
+    }
+
+    // --- Snooze ---
+    suspend fun snoozeThread(threadId: String, untilEpochMs: Long) {
+        dao.snoozeThread(threadId, untilEpochMs)
+        notificationManager.cancelThreadNotification(threadId)
+        onInboxChanged()
+    }
+
+    suspend fun processDueSnoozedThreads(): Int {
+        val now = System.currentTimeMillis()
+        val due = dao.getDueSnoozedThreads(now)
+        if (due.isEmpty()) return 0
+
+        val settings = settingsRepository.getCurrentSettings()
+        for (thread in due) {
+            dao.upsertThread(
+                thread.copy(
+                    folder = MailFolder.INBOX,
+                    snoozedUntilEpochMs = 0L,
+                    isUnread = true,
+                    latestTimestamp = now
+                )
+            )
+            if (settings.pushNotificationsEnabled) {
+                val account = dao.getAccountById(thread.accountId) ?: continue
+                val latestMsg = dao.getMessagesForThread(thread.id).lastOrNull() ?: continue
+                notificationManager.showIncomingEmailNotification(
+                    account = account,
+                    thread = thread.copy(subject = "⏰ Snoozed: ${thread.subject}"),
+                    message = latestMsg,
+                    settings = settings
+                )
+            }
+        }
+        onInboxChanged()
+        return due.size
+    }
+
+    // --- Send Later (Scheduled Messages) ---
+    suspend fun scheduleOutgoingMessage(
+        accountId: String,
+        threadId: String?,
+        toAddress: String,
+        subject: String,
+        body: String,
+        scheduledEpochMs: Long
+    ): ScheduledMessage {
+        val msg = ScheduledMessage(
+            id = "sched_${UUID.randomUUID().toString().take(10)}",
+            accountId = accountId,
+            threadId = threadId,
+            toAddress = toAddress.trim(),
+            subject = subject.trim().ifBlank { "(No subject)" },
+            body = body.trim(),
+            scheduledEpochMs = scheduledEpochMs,
+            status = ScheduledSendStatus.PENDING
+        )
+        dao.upsertScheduledMessage(msg)
+        return msg
+    }
+
+    suspend fun cancelScheduledMessage(id: String) {
+        dao.updateScheduledMessageStatus(id, ScheduledSendStatus.CANCELED)
+    }
+
+    suspend fun processDueScheduledMessages(): Int {
+        val due = dao.getDueScheduledMessages(System.currentTimeMillis())
+        var sentCount = 0
+        for (item in due) {
+            val res = if (!item.threadId.isNullOrBlank()) {
+                sendReply(item.threadId, item.body).map { Unit }
+            } else {
+                composeAndSend(item.accountId, item.toAddress, item.subject, item.body).map { Unit }
+            }
+            if (res.isSuccess) {
+                dao.updateScheduledMessageStatus(item.id, ScheduledSendStatus.SENT)
+                sentCount++
+            }
+        }
+        return sentCount
+    }
+
+    // --- One-Tap Unsubscribe ---
+    suspend fun unsubscribeFromThread(threadId: String): Result<String> {
+        val thread = dao.getThreadById(threadId)
+            ?: return Result.failure(IllegalStateException("Thread not found"))
+
+        if (thread.unsubscribeOneClick && thread.unsubscribeUrl.isNotBlank()) {
+            return UnsubscribeClient.executeOneClickUnsubscribe(thread.unsubscribeUrl)
+                .map {
+                    dao.setThreadFolder(threadId, MailFolder.ARCHIVE)
+                    onInboxChanged()
+                    "Unsubscribed via RFC 8058 one-click & archived!"
+                }
+        }
+        if (thread.unsubscribeMailto.isNotBlank()) {
+            val sendRes = composeAndSend(
+                accountId = thread.accountId,
+                toAddress = thread.unsubscribeMailto,
+                subject = "Unsubscribe",
+                body = "Please unsubscribe me from this mailing list."
+            )
+            return sendRes.map {
+                dao.setThreadFolder(threadId, MailFolder.ARCHIVE)
+                onInboxChanged()
+                "Sent unsubscribe email to ${thread.unsubscribeMailto}"
+            }
+        }
+        return Result.failure(IllegalStateException("Open browser URL to finish unsubscribing"))
+    }
+
+    // --- Thread AI / On-Device Summary & Extraction ---
+    suspend fun analyzeThread(threadId: String): Result<ThreadInsights> {
+        val thread = dao.getThreadById(threadId)
+            ?: return Result.failure(IllegalStateException("Thread not found"))
+        val messages = dao.getMessagesForThread(threadId)
+        val settings = settingsRepository.getCurrentSettings()
+        val apiKey = credentialStore.getAiApiKey()
+
+        return runCatching {
+            intelligenceEngine.analyzeThread(
+                subject = thread.subject,
+                messages = messages,
+                provider = settings.aiProvider,
+                apiKey = apiKey,
+                customModel = settings.aiModelName,
+                customBaseUrl = settings.aiCustomBaseUrl
+            )
+        }
     }
 
     suspend fun sendReply(threadId: String, bodyText: String): Result<EmailMessage> {
@@ -190,7 +408,7 @@ class MailRepository(
                 .getOrElse { return Result.failure(it) }
             ProviderType.IMAP_SMTP -> imapSmtpClient.sendReply(account, thread, toAddress, cleanBody)
                 .getOrElse { return Result.failure(it) }
-            ProviderType.DEMO -> "demo_sent_${System.currentTimeMillis()}"
+            ProviderType.DEMO -> "local_${System.currentTimeMillis()}"
         }
 
         val now = System.currentTimeMillis()
@@ -218,6 +436,7 @@ class MailRepository(
                 messageCount = thread.messageCount + 1
             )
         )
+        onInboxChanged()
         return Result.success(outgoing)
     }
 
@@ -238,7 +457,7 @@ class MailRepository(
                 .getOrElse { return Result.failure(it) }
             ProviderType.IMAP_SMTP -> imapSmtpClient.sendNewEmail(account, cleanTo, cleanSubject, cleanBody)
                 .getOrElse { return Result.failure(it) }
-            ProviderType.DEMO -> "demo_new_${System.currentTimeMillis()}"
+            ProviderType.DEMO -> "local_${System.currentTimeMillis()}"
         }
 
         val now = System.currentTimeMillis()
@@ -274,6 +493,7 @@ class MailRepository(
         )
         dao.upsertThread(newThread)
         dao.upsertMessage(newMsg)
+        onInboxChanged()
         return Result.success(newThread)
     }
 
@@ -288,6 +508,7 @@ class MailRepository(
             ProviderType.DEMO -> Unit
         }
         if (isRead) notificationManager.cancelThreadNotification(threadId)
+        onInboxChanged()
     }
 
     suspend fun toggleFlag(threadId: String): Boolean {
@@ -300,18 +521,8 @@ class MailRepository(
             ProviderType.IMAP_SMTP -> imapSmtpClient.setFlagged(account, thread, newFlagged)
             ProviderType.DEMO -> Unit
         }
+        onInboxChanged()
         return newFlagged
-    }
-
-    suspend fun setFlag(threadId: String, flagged: Boolean) {
-        val thread = dao.getThreadById(threadId) ?: return
-        dao.setThreadFlagged(threadId, flagged)
-        val account = dao.getAccountById(thread.accountId) ?: return
-        when (account.providerType) {
-            ProviderType.GMAIL_OAUTH -> gmailApiClient.setFlagged(account, thread, flagged)
-            ProviderType.IMAP_SMTP -> imapSmtpClient.setFlagged(account, thread, flagged)
-            ProviderType.DEMO -> Unit
-        }
     }
 
     suspend fun moveToFolder(threadId: String, folder: MailFolder) {
@@ -328,12 +539,9 @@ class MailRepository(
         } else if (folder == MailFolder.ARCHIVE) {
             notificationManager.cancelThreadNotification(threadId)
         }
+        onInboxChanged()
     }
 
-    /**
-     * Simulates an incoming push email into the unified inbox and immediately fires a real
-     * Android notification with the user's configured quick actions & quick reply chips.
-     */
     suspend fun simulateIncomingPushEmail(): EmailThread? {
         val accounts = dao.getEnabledAccounts()
         val targetAccount = accounts.firstOrNull() ?: return null
@@ -341,22 +549,15 @@ class MailRepository(
         val now = System.currentTimeMillis()
         val threadId = "t_push_${now % 100000}"
 
-        val sampleSenders = listOf(
-            Triple("Maya Lin", "maya.lin@gmail.com", "Quick question about tonight"),
-            Triple("Jordan Patel", "jordan@silkiestudio.io", "Build passed — ready to ship?"),
-            Triple("Samira Okafor", "samira@silkiestudio.io", "Coffee before standup?")
-        )
-        val (senderName, senderEmail, subject) = sampleSenders[(now % sampleSenders.size).toInt()]
-        val body = "Hey! Just pinging you from $senderName — try using your custom notification quick actions or replying straight from the shade!"
-
+        val body = "Testing Chicken's custom notification buttons & quick replies — pull down the notification shade to try them!"
         val thread = EmailThread(
             id = threadId,
             accountId = targetAccount.id,
-            subject = subject,
+            subject = "Chicken Push Notification Test",
             snippet = body.take(140),
-            primarySenderName = senderName,
-            primarySenderEmail = senderEmail,
-            participantsSummary = senderName,
+            primarySenderName = "Chicken Mail",
+            primarySenderEmail = "test@chickenmail.app",
+            participantsSummary = "Chicken Mail",
             latestTimestamp = now,
             isUnread = true,
             folder = MailFolder.INBOX,
@@ -366,10 +567,10 @@ class MailRepository(
             id = "m_push_$now",
             threadId = threadId,
             accountId = targetAccount.id,
-            senderName = senderName,
-            senderEmail = senderEmail,
+            senderName = "Chicken Mail",
+            senderEmail = "test@chickenmail.app",
             recipientEmails = targetAccount.emailAddress,
-            subject = subject,
+            subject = thread.subject,
             bodyPlain = body,
             timestamp = now,
             isFromMe = false,
@@ -384,6 +585,7 @@ class MailRepository(
             message = msg,
             settings = settings
         )
+        onInboxChanged()
         return thread
     }
 }

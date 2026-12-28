@@ -65,6 +65,23 @@ class SyncScheduler(private val context: Context) {
         WorkManager.getInstance(context).enqueue(request)
     }
 
+    fun scheduleSnoozeOrSendWakeup(targetEpochMs: Long) {
+        val delayMs = (targetEpochMs - System.currentTimeMillis()).coerceAtLeast(1_000L)
+        val request = OneTimeWorkRequestBuilder<SnoozeAndScheduleWorker>()
+            .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+            .build()
+        WorkManager.getInstance(context).enqueue(request)
+    }
+
+    fun ensurePeriodicTriageWorker() {
+        val periodic = PeriodicWorkRequestBuilder<SnoozeAndScheduleWorker>(15L, TimeUnit.MINUTES).build()
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+            UNIQUE_TRIAGE_WORK,
+            ExistingPeriodicWorkPolicy.KEEP,
+            periodic
+        )
+    }
+
     private fun startPushService() {
         runCatching {
             ContextCompat.startForegroundService(
@@ -84,5 +101,6 @@ class SyncScheduler(private val context: Context) {
 
     companion object {
         private const val UNIQUE_PERIODIC_WORK = "chicken_periodic_email_sync"
+        private const val UNIQUE_TRIAGE_WORK = "chicken_snooze_and_schedule_triage"
     }
 }

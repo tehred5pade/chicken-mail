@@ -50,6 +50,7 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: MailViewModel by viewModels()
     private val pendingDeepLinkThreadId = MutableStateFlow<String?>(null)
+    private val pendingOpenCompose = MutableStateFlow(false)
     private val googleAuthState = MutableStateFlow(GoogleAuthUiState())
 
     private var pendingGoogleAccountEmail: String? = null
@@ -96,6 +97,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             val deepLinkThread by pendingDeepLinkThreadId.collectAsStateWithLifecycle()
+            val openComposeDeepLink by pendingOpenCompose.collectAsStateWithLifecycle()
             val authUiState by googleAuthState.collectAsStateWithLifecycle()
             val navController = rememberNavController()
 
@@ -105,7 +107,17 @@ class MainActivity : ComponentActivity() {
                 navController.navigate("thread/$target")
             }
 
-            ChickenTheme(dynamicColor = settings.dynamicMaterialYouColor) {
+            LaunchedEffect(openComposeDeepLink) {
+                if (openComposeDeepLink) {
+                    pendingOpenCompose.value = false
+                    navController.navigate("compose")
+                }
+            }
+
+            ChickenTheme(
+                dynamicColor = settings.dynamicMaterialYouColor,
+                amoledBlack = settings.amoledBlackDarkTheme
+            ) {
                 NavHost(
                     navController = navController,
                     startDestination = "inbox"
@@ -114,9 +126,18 @@ class MainActivity : ComponentActivity() {
                         InboxScreen(
                             viewModel = viewModel,
                             onOpenThread = { threadId -> navController.navigate("thread/$threadId") },
+                            onOpenScreener = { navController.navigate("screener") },
                             onOpenSettings = { navController.navigate("settings") },
                             onOpenAddAccount = { navController.navigate("add_account") },
                             onOpenCompose = { navController.navigate("compose") }
+                        )
+                    }
+
+                    composable("screener") {
+                        com.chicken.mail.ui.screens.ScreenerScreen(
+                            viewModel = viewModel,
+                            onOpenThread = { threadId -> navController.navigate("thread/$threadId") },
+                            onNavigateBack = { navController.popBackStack() }
                         )
                     }
 
@@ -192,6 +213,11 @@ class MainActivity : ComponentActivity() {
         val dataUri = intent?.data
         if (dataUri != null && dataUri.path == "/oauth2redirect") {
             handlePkceRedirectCallback(dataUri)
+            return
+        }
+
+        if (intent?.getBooleanExtra(com.chicken.mail.widget.ChickenInboxWidgetProvider.EXTRA_OPEN_COMPOSE, false) == true) {
+            pendingOpenCompose.value = true
             return
         }
 

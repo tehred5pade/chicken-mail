@@ -3,11 +3,14 @@ package com.chicken.mail.data.local
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.chicken.mail.data.model.AiProvider
 import com.chicken.mail.data.model.AppSettings
 import com.chicken.mail.data.model.NotificationQuickAction
 import com.chicken.mail.data.model.RefreshInterval
+import com.chicken.mail.data.model.SwipeAction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -24,6 +27,17 @@ class SettingsRepository(private val context: Context) {
         val SHOW_QUICK_REPLIES_IN_CHAT = booleanPreferencesKey("show_quick_replies_in_chat")
         val COLLAPSE_QUOTED_TEXT = booleanPreferencesKey("collapse_quoted_text")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        val AMOLED_BLACK = booleanPreferencesKey("amoled_black")
+        val BLOCK_REMOTE_IMAGES = booleanPreferencesKey("block_remote_images")
+        val STRIP_TRACKERS = booleanPreferencesKey("strip_trackers")
+        val SENDER_SCREENER = booleanPreferencesKey("sender_screener")
+        val AUTO_BUNDLE_NEWSLETTERS = booleanPreferencesKey("auto_bundle_newsletters")
+        val SWIPE_RIGHT_ACTION = stringPreferencesKey("swipe_right_action")
+        val SWIPE_LEFT_ACTION = stringPreferencesKey("swipe_left_action")
+        val UNDO_SEND_SECONDS = intPreferencesKey("undo_send_seconds")
+        val AI_PROVIDER = stringPreferencesKey("ai_provider")
+        val AI_MODEL_NAME = stringPreferencesKey("ai_model_name")
+        val AI_CUSTOM_BASE_URL = stringPreferencesKey("ai_custom_base_url")
         val GMAIL_OAUTH_CLIENT_ID = stringPreferencesKey("gmail_oauth_client_id")
     }
 
@@ -43,6 +57,17 @@ class SettingsRepository(private val context: Context) {
             showQuickRepliesInChat = prefs[Keys.SHOW_QUICK_REPLIES_IN_CHAT] ?: true,
             collapseQuotedText = prefs[Keys.COLLAPSE_QUOTED_TEXT] ?: true,
             dynamicMaterialYouColor = prefs[Keys.DYNAMIC_COLOR] ?: true,
+            amoledBlackDarkTheme = prefs[Keys.AMOLED_BLACK] ?: false,
+            blockRemoteImages = prefs[Keys.BLOCK_REMOTE_IMAGES] ?: true,
+            stripTrackersAndPixels = prefs[Keys.STRIP_TRACKERS] ?: true,
+            senderScreenerEnabled = prefs[Keys.SENDER_SCREENER] ?: false,
+            autoBundleNewsletters = prefs[Keys.AUTO_BUNDLE_NEWSLETTERS] ?: false,
+            swipeRightAction = SwipeAction.fromName(prefs[Keys.SWIPE_RIGHT_ACTION], SwipeAction.TOGGLE_READ),
+            swipeLeftAction = SwipeAction.fromName(prefs[Keys.SWIPE_LEFT_ACTION], SwipeAction.DELETE),
+            undoSendDelaySeconds = prefs[Keys.UNDO_SEND_SECONDS] ?: 5,
+            aiProvider = AiProvider.fromName(prefs[Keys.AI_PROVIDER]),
+            aiModelName = prefs[Keys.AI_MODEL_NAME] ?: "",
+            aiCustomBaseUrl = prefs[Keys.AI_CUSTOM_BASE_URL] ?: "",
             gmailOAuthClientId = prefs[Keys.GMAIL_OAUTH_CLIENT_ID] ?: ""
         )
     }
@@ -82,6 +107,50 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setDynamicColor(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
+    }
+
+    suspend fun setAmoledBlack(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AMOLED_BLACK] = enabled }
+    }
+
+    suspend fun setBlockRemoteImages(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.BLOCK_REMOTE_IMAGES] = enabled }
+    }
+
+    suspend fun setStripTrackers(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.STRIP_TRACKERS] = enabled }
+    }
+
+    suspend fun setSenderScreenerEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.SENDER_SCREENER] = enabled }
+    }
+
+    suspend fun setAutoBundleNewsletters(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUTO_BUNDLE_NEWSLETTERS] = enabled }
+    }
+
+    suspend fun setSwipeRightAction(action: SwipeAction) {
+        context.settingsDataStore.edit { it[Keys.SWIPE_RIGHT_ACTION] = action.name }
+    }
+
+    suspend fun setSwipeLeftAction(action: SwipeAction) {
+        context.settingsDataStore.edit { it[Keys.SWIPE_LEFT_ACTION] = action.name }
+    }
+
+    suspend fun setUndoSendDelaySeconds(seconds: Int) {
+        context.settingsDataStore.edit { it[Keys.UNDO_SEND_SECONDS] = seconds.coerceIn(0, 30) }
+    }
+
+    suspend fun setAiProvider(provider: AiProvider) {
+        context.settingsDataStore.edit { it[Keys.AI_PROVIDER] = provider.name }
+    }
+
+    suspend fun setAiModelName(model: String) {
+        context.settingsDataStore.edit { it[Keys.AI_MODEL_NAME] = model.trim() }
+    }
+
+    suspend fun setAiCustomBaseUrl(baseUrl: String) {
+        context.settingsDataStore.edit { it[Keys.AI_CUSTOM_BASE_URL] = baseUrl.trim() }
     }
 
     suspend fun setGmailOAuthClientId(clientId: String) {
