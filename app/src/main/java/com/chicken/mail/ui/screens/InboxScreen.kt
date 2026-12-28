@@ -124,6 +124,7 @@ fun InboxScreen(
     val snoozedCount by viewModel.snoozedCount.collectAsStateWithLifecycle()
     val newsletterCount by viewModel.newsletterCount.collectAsStateWithLifecycle()
     val pendingUndo by viewModel.pendingUndoSend.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateUiState.collectAsStateWithLifecycle()
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val snackbarHostState = remember { SnackbarHostState() }
@@ -216,6 +217,36 @@ fun InboxScreen(
                         onAccountAvatarClick = { showAccountSwitcher = true },
                         activeAccountsCount = accounts.count { it.enabled }
                     )
+
+                    val latestRelease = updateState.availableRelease
+                    if (latestRelease != null && searchQuery.isBlank()) {
+                        Surface(
+                            onClick = viewModel::openUpdateDialog,
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${latestRelease.title} is available on GitHub",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "Update",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
 
                     if (screenerCount > 0 && filter == InboxFilter.UnifiedInbox && searchQuery.isBlank()) {
                         Surface(

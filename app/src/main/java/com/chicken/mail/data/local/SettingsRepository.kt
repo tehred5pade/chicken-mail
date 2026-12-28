@@ -39,6 +39,8 @@ class SettingsRepository(private val context: Context) {
         val AI_MODEL_NAME = stringPreferencesKey("ai_model_name")
         val AI_CUSTOM_BASE_URL = stringPreferencesKey("ai_custom_base_url")
         val GMAIL_OAUTH_CLIENT_ID = stringPreferencesKey("gmail_oauth_client_id")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val LAST_NOTIFIED_UPDATE_TAG = stringPreferencesKey("last_notified_update_tag")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -68,7 +70,9 @@ class SettingsRepository(private val context: Context) {
             aiProvider = AiProvider.fromName(prefs[Keys.AI_PROVIDER]),
             aiModelName = prefs[Keys.AI_MODEL_NAME] ?: "",
             aiCustomBaseUrl = prefs[Keys.AI_CUSTOM_BASE_URL] ?: "",
-            gmailOAuthClientId = prefs[Keys.GMAIL_OAUTH_CLIENT_ID] ?: ""
+            gmailOAuthClientId = prefs[Keys.GMAIL_OAUTH_CLIENT_ID] ?: "",
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+            lastNotifiedUpdateTag = prefs[Keys.LAST_NOTIFIED_UPDATE_TAG] ?: ""
         )
     }
 
@@ -155,6 +159,14 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setGmailOAuthClientId(clientId: String) {
         context.settingsDataStore.edit { it[Keys.GMAIL_OAUTH_CLIENT_ID] = clientId.trim() }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    suspend fun setLastNotifiedUpdateTag(tag: String) {
+        context.settingsDataStore.edit { it[Keys.LAST_NOTIFIED_UPDATE_TAG] = tag }
     }
 
     companion object {

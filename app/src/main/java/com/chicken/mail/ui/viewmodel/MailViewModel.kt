@@ -45,6 +45,17 @@ data class PendingUndoSend(
     val remainingSeconds: Int
 )
 
+data class UpdateUiState(
+    val isChecking: Boolean = false,
+    val availableRelease: com.chicken.mail.update.ReleaseInfo? = null,
+    val showDialog: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadFraction: Float = -1f,
+    val downloadedBytes: Long = 0L,
+    val statusMessage: String? = null,
+    val isError: Boolean = false
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class MailViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -67,8 +78,20 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
     val pendingUndoSend: StateFlow<PendingUndoSend?> = _pendingUndoSend.asStateFlow()
     private var undoSendJob: Job? = null
 
+    private val _updateUiState = MutableStateFlow(UpdateUiState())
+    val updateUiState: StateFlow<UpdateUiState> = _updateUiState.asStateFlow()
+
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents = _snackbarEvents.asSharedFlow()
+
+    init {
+        viewModelScope.launch {
+            val current = settingsRepo.getCurrentSettings()
+            if (current.autoCheckUpdates) {
+                checkForUpdates(manual = false)
+            }
+        }
+    }
 
     val accounts: StateFlow<List<EmailAccount>> = repo.observeAccounts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -489,6 +512,110 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun getStoredAiApiKey(): String = credentialStore.getAiApiKey()
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setAutoCheckUpdates(enabled)
+            syncScheduler.scheduleDailyUpdateCheck(enabled)
+        }
+    }
+
+    fun checkForUpdates(manual: Boolean, openDialogIfFound: Boolean = manual) {
+        if (_updateUiState.value.isChecking || _updateUiState.value.isDownloading) return
+        viewModelScope.launch {
+            _updateUiState.value = _updateUiState.value.copy(
+                isChecking = true,
+                statusMessage = if (manual) "Checking GitHub releases…" else null,
+                isError = false
+            )
+            val result = app.updateChecker.checkForUpdate(com.chicken.mail.BuildConfig.VERSION_NAME)
+            result.onSuccess { release ->
+                if (release != null) {
+                    _updateUiState.value = UpdateUiState(
+                        isChecking = false,
+                        availableRelease = release,
+                        showDialog = openDialogIfFound,
+                        statusMessage = "New release ${release.tagName} available!"
+                    )
+                } else {
+                    _updateUiState.value = UpdateUiState(
+                        isChecking = false,
+                        availableRelease = null,
+                        showDialog = false,
+                        statusMessage = if (manual) "You're up to date (v${com.chicken.mail.BuildConfig.VERSION_NAME})" else null
+                    )
+                    if (manual) {
+                        _snackbarEvents.emit("Chicken v${com.chicken.mail.BuildConfig.VERSION_NAME} is up to date!")
+                    }
+                }
+            }.onFailure { err ->
+                _updateUiState.value = _updateUiState.value.copy(
+                    isChecking = false,
+                    statusMessage = if (manual) "Update check failed: ${err.localizedMessage}" else null,
+                    isError = manual
+                )
+            }
+        }
+    }
+
+    fun openUpdateDialog() {
+        val current = _updateUiState.value
+        if (current.availableRelease != null) {
+            _updateUiState.value = current.copy(showDialog = true, statusMessage = null, isError = false)
+        } else {
+            checkForUpdates(manual = true, openDialogIfFound = true)
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _updateUiState.value = _updateUiState.value.copy(showDialog = false)
+    }
+
+    fun downloadAndInstallUpdate(
+        onLaunchIntent: (android.content.Intent) -> Unit
+    ) {
+        val release = _updateUiState.value.availableRelease ?: return
+        val installer = app.apkUpdateInstaller
+
+        if (!installer.canRequestPackageInstalls()) {
+            _updateUiState.value = _updateUiState.value.copy(
+                statusMessage = "Allow \"Install unknown apps\" for Chicken, then tap Download & Install again.",
+                isError = false
+            )
+            onLaunchIntent(installer.buildUnknownSourcesSettingsIntent())
+            return
+        }
+
+        viewModelScope.launch {
+            _updateUiState.value = _updateUiState.value.copy(
+                isDownloading = true,
+                downloadFraction = 0f,
+                downloadedBytes = 0L,
+                statusMessage = null,
+                isError = false
+            )
+            val downloadRes = installer.downloadApk(release) { progress ->
+                _updateUiState.value = _updateUiState.value.copy(
+                    downloadFraction = progress.fraction,
+                    downloadedBytes = progress.bytesRead
+                )
+            }
+            downloadRes.onSuccess { apkFile ->
+                _updateUiState.value = _updateUiState.value.copy(
+                    isDownloading = false,
+                    downloadFraction = 1f,
+                    statusMessage = "Launching Android installer…"
+                )
+                onLaunchIntent(installer.buildInstallIntent(apkFile))
+            }.onFailure { err ->
+                _updateUiState.value = _updateUiState.value.copy(
+                    isDownloading = false,
+                    statusMessage = err.localizedMessage ?: "APK download failed",
+                    isError = true
+                )
+            }
+        }
+    }
 
     fun sendTestPushNotification() {
         viewModelScope.launch {

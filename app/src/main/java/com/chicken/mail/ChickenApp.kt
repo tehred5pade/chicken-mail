@@ -37,6 +37,10 @@ class ChickenApp : Application() {
         private set
     lateinit var mailRepository: MailRepository
         private set
+    lateinit var updateChecker: com.chicken.mail.update.GitHubUpdateChecker
+        private set
+    lateinit var apkUpdateInstaller: com.chicken.mail.update.ApkUpdateInstaller
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -47,6 +51,8 @@ class ChickenApp : Application() {
         notificationManager = ChickenNotificationManager(this)
         syncScheduler = SyncScheduler(this)
         oauthPkceClient = GoogleOAuthPkceClient()
+        updateChecker = com.chicken.mail.update.GitHubUpdateChecker()
+        apkUpdateInstaller = com.chicken.mail.update.ApkUpdateInstaller(this)
 
         gmailApiClient = GmailApiClient(
             credentialStore = credentialStore,
@@ -92,6 +98,7 @@ class ChickenApp : Application() {
             val hasImap = database.emailDao().getEnabledAccounts()
                 .any { it.providerType == ProviderType.IMAP_SMTP }
             syncScheduler.applySchedule(settings, hasLiveImapAccounts = hasImap)
+            syncScheduler.scheduleDailyUpdateCheck(settings.autoCheckUpdates)
         }
     }
 }

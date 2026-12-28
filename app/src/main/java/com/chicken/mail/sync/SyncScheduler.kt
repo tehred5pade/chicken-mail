@@ -82,6 +82,28 @@ class SyncScheduler(private val context: Context) {
         )
     }
 
+    fun scheduleDailyUpdateCheck(enabled: Boolean) {
+        val wm = WorkManager.getInstance(context)
+        if (!enabled) {
+            wm.cancelUniqueWork(UNIQUE_UPDATE_WORK)
+            return
+        }
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val request = PeriodicWorkRequestBuilder<com.chicken.mail.update.UpdateCheckWorker>(
+            24L,
+            TimeUnit.HOURS
+        )
+            .setConstraints(constraints)
+            .build()
+        wm.enqueueUniquePeriodicWork(
+            UNIQUE_UPDATE_WORK,
+            ExistingPeriodicWorkPolicy.KEEP,
+            request
+        )
+    }
+
     private fun startPushService() {
         runCatching {
             ContextCompat.startForegroundService(
@@ -102,5 +124,6 @@ class SyncScheduler(private val context: Context) {
     companion object {
         private const val UNIQUE_PERIODIC_WORK = "chicken_periodic_email_sync"
         private const val UNIQUE_TRIAGE_WORK = "chicken_snooze_and_schedule_triage"
+        private const val UNIQUE_UPDATE_WORK = "chicken_daily_github_update_check"
     }
 }

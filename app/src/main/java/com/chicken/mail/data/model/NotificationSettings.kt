@@ -184,7 +184,9 @@ data class AppSettings(
     val aiProvider: AiProvider = AiProvider.ON_DEVICE_ONLY,
     val aiModelName: String = "",
     val aiCustomBaseUrl: String = "",
-    val gmailOAuthClientId: String = ""
+    val gmailOAuthClientId: String = "",
+    val autoCheckUpdates: Boolean = true,
+    val lastNotifiedUpdateTag: String = ""
 ) {
     companion object {
         val DEFAULT_QUICK_RESPONSES = listOf(

@@ -96,6 +96,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
+            val updateState by viewModel.updateUiState.collectAsStateWithLifecycle()
             val deepLinkThread by pendingDeepLinkThreadId.collectAsStateWithLifecycle()
             val openComposeDeepLink by pendingOpenCompose.collectAsStateWithLifecycle()
             val authUiState by googleAuthState.collectAsStateWithLifecycle()
@@ -192,6 +193,16 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+
+                com.chicken.mail.ui.components.UpdateAvailableDialog(
+                    state = updateState,
+                    onDownloadAndInstall = {
+                        viewModel.downloadAndInstallUpdate { installIntent ->
+                            runCatching { startActivity(installIntent) }
+                        }
+                    },
+                    onDismiss = viewModel::dismissUpdateDialog
+                )
             }
         }
     }
@@ -213,6 +224,11 @@ class MainActivity : ComponentActivity() {
         val dataUri = intent?.data
         if (dataUri != null && dataUri.path == "/oauth2redirect") {
             handlePkceRedirectCallback(dataUri)
+            return
+        }
+
+        if (intent?.getBooleanExtra(ChickenNotificationManager.EXTRA_OPEN_UPDATE_DIALOG, false) == true) {
+            viewModel.openUpdateDialog()
             return
         }
 

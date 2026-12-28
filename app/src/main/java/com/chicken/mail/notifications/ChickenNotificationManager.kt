@@ -145,6 +145,29 @@ class ChickenNotificationManager(private val context: Context) {
         NotificationManagerCompat.from(context).cancel(notificationIdFor(threadId))
     }
 
+    fun showUpdateAvailableNotification(release: com.chicken.mail.update.ReleaseInfo) {
+        if (!hasNotificationPermission()) return
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_UPDATE_DIALOG, true)
+        }
+        val pending = PendingIntent.getActivity(
+            context,
+            UPDATE_NOTIFICATION_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_INCOMING_MAIL)
+            .setSmallIcon(R.drawable.ic_chicken_notification)
+            .setContentTitle("${release.title} is available")
+            .setContentText("Tap to download and install ${release.apkFileName} from GitHub.")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+        NotificationManagerCompat.from(context).notify(UPDATE_NOTIFICATION_ID, notification)
+    }
+
     private fun buildNotificationAction(
         action: NotificationQuickAction,
         threadId: String,
@@ -274,6 +297,8 @@ class ChickenNotificationManager(private val context: Context) {
         const val KEY_DIRECT_REPLY_TEXT = "key_direct_reply_text"
         const val EXTRA_THREAD_ID = "extra_thread_id"
         const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
+        const val EXTRA_OPEN_UPDATE_DIALOG = "extra_open_update_dialog"
+        private const val UPDATE_NOTIFICATION_ID = 9050
 
         fun notificationIdFor(threadId: String): Int = (threadId.hashCode() and 0x7FFFFFFF) % 100_000 + 100
     }
