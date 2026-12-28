@@ -25,10 +25,7 @@ data class ReleaseInfo(
 class GitHubUpdateChecker(
     private val repoOwner: String = DEFAULT_OWNER,
     private val repoName: String = DEFAULT_REPO,
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .build()
+    private val httpClient: OkHttpClient = com.chicken.mail.data.remote.SharedHttpClient.instance
 ) {
 
     suspend fun checkForUpdate(currentVersion: String): Result<ReleaseInfo?> = withContext(Dispatchers.IO) {
@@ -86,11 +83,13 @@ class GitHubUpdateChecker(
                 }
             }
 
-            // 2. Otherwise extract direct .apk link from release notes, or derive apk-releases URL
+            // 2. Otherwise extract direct .apk link from release notes ONLY if hosted on GitHub, or derive apk-releases URL
+            val bodyCandidate = APK_URL_IN_BODY_REGEX.find(body)?.value
+                ?.takeIf { isTrustedGitHubDownloadUrl(it) }
             val resolvedUrl = when {
-                assetUrl.isNotBlank() -> assetUrl
-                else -> APK_URL_IN_BODY_REGEX.find(body)?.value
-                    ?: "https://github.com/$owner/$repo/raw/apk-releases/Chicken-$tag.apk"
+                assetUrl.isNotBlank() && isTrustedGitHubDownloadUrl(assetUrl) -> assetUrl
+                bodyCandidate != null -> bodyCandidate
+                else -> "https://github.com/$owner/$repo/raw/apk-releases/Chicken-$tag.apk"
             }
 
             val resolvedName = assetName.ifBlank {
@@ -107,6 +106,18 @@ class GitHubUpdateChecker(
                 apkDownloadUrl = resolvedUrl,
                 apkFileName = resolvedName
             )
+        }
+
+        fun isTrustedGitHubDownloadUrl(rawUrl: String): Boolean {
+            return runCatching {
+                val uri = java.net.URI(rawUrl)
+                val host = uri.host?.lowercase() ?: return false
+                uri.scheme.equals("https", ignoreCase = true) && (
+                    host == "github.com" ||
+                        host == "objects.githubusercontent.com" ||
+                        host == "release-assets.githubusercontent.com"
+                    )
+            }.getOrDefault(false)
         }
 
         fun normalizeVersion(raw: String): String =

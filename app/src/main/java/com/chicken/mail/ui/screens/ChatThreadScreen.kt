@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ScheduleSend
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AttachFile
@@ -41,7 +42,6 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material.icons.outlined.ScheduleSend
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Unsubscribe
@@ -84,6 +84,7 @@ import com.chicken.mail.data.ai.ThreadInsights
 import com.chicken.mail.data.model.EmailMessage
 import com.chicken.mail.data.privacy.OpenPgpHelper
 import com.chicken.mail.ui.components.AccountBadgePill
+import com.chicken.mail.ui.components.InlineRemoteImage
 import com.chicken.mail.ui.components.SenderAvatar
 import com.chicken.mail.ui.components.TimePresetDialog
 import com.chicken.mail.ui.components.UndoSendBanner
@@ -109,7 +110,7 @@ fun ChatThreadScreen(
 
     var draftReply by remember { mutableStateOf("") }
     var showHeaderDetails by remember { mutableStateOf(false) }
-    var allowRemoteImages by remember(threadId) { mutableStateOf(!settings.blockRemoteImages) }
+    var loadImagesForThisEmail by remember(threadId) { mutableStateOf(false) }
     var showSnoozeDialog by remember { mutableStateOf(false) }
     var showScheduleReplyDialog by remember { mutableStateOf(false) }
 
@@ -117,6 +118,11 @@ fun ChatThreadScreen(
     var insights by remember(threadId) { mutableStateOf<ThreadInsights?>(null) }
 
     val listState = rememberLazyListState()
+
+    val thread = threadInfo?.thread
+    val senderTrustedForImages = thread != null &&
+        thread.primarySenderEmail.lowercase() in settings.trustedImageSenders
+    val allowRemoteImages = !settings.blockRemoteImages || senderTrustedForImages || loadImagesForThisEmail
 
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
@@ -133,7 +139,6 @@ fun ChatThreadScreen(
         }
     }
 
-    val thread = threadInfo?.thread
     val totalBlockedRemoteImages = remember(messages) {
         messages.sumOf { msg ->
             msg.remoteImageUrls.lines().count { it.isNotBlank() }
@@ -300,13 +305,28 @@ fun ChatThreadScreen(
 
                                     if (totalBlockedRemoteImages > 0 && !allowRemoteImages) {
                                         AssistChip(
-                                            onClick = { allowRemoteImages = true },
+                                            onClick = { loadImagesForThisEmail = true },
                                             leadingIcon = {
                                                 Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(16.dp))
                                             },
                                             label = {
                                                 Text(
-                                                    "Load $totalBlockedRemoteImages blocked image(s)",
+                                                    "Load images (this email)",
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            }
+                                        )
+                                        AssistChip(
+                                            onClick = {
+                                                loadImagesForThisEmail = true
+                                                viewModel.trustSenderForImages(thread.primarySenderEmail)
+                                            },
+                                            leadingIcon = {
+                                                Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            },
+                                            label = {
+                                                Text(
+                                                    "Always load for ${thread.primarySenderName.substringBefore(" ")}",
                                                     style = MaterialTheme.typography.labelSmall
                                                 )
                                             }
@@ -427,7 +447,7 @@ fun ChatThreadScreen(
                             modifier = Modifier.size(44.dp)
                         ) {
                             Icon(
-                                Icons.Outlined.ScheduleSend,
+                                Icons.AutoMirrored.Outlined.ScheduleSend,
                                 contentDescription = "Send reply later",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -741,17 +761,14 @@ private fun ChatEmailBubble(
                     )
 
                     if (imageUrls.isNotEmpty() && remoteImagesAllowed) {
-                        Spacer(Modifier.height(6.dp))
-                        imageUrls.take(3).forEachIndexed { idx, imgUrl ->
-                            Text(
-                                text = "🖼 View image ${idx + 1}",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = bubbleContent.copy(alpha = 0.85f),
-                                modifier = Modifier
-                                    .clickable { onOpenRemoteImageUrl(imgUrl) }
-                                    .padding(vertical = 2.dp)
-                            )
+                        Spacer(Modifier.height(8.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            imageUrls.take(5).forEach { imgUrl ->
+                                InlineRemoteImage(
+                                    url = imgUrl,
+                                    onClick = { onOpenRemoteImageUrl(imgUrl) }
+                                )
+                            }
                         }
                     }
 

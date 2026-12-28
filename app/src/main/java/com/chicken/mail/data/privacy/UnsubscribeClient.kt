@@ -22,10 +22,6 @@ data class UnsubscribeInfo(
 object UnsubscribeClient {
 
     private val BRACKET_URI_REGEX = Regex("""<([^>]+)>""")
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
 
     fun parseHeaders(
         listUnsubscribeHeader: String?,
@@ -47,7 +43,8 @@ object UnsubscribeClient {
         }?.removePrefix("mailto:")?.substringBefore("?").orEmpty()
 
         val oneClick = listUnsubscribePostHeader
-            ?.contains("List-Unsubscribe=One-Click", ignoreCase = true) == true && httpUrl.isNotBlank()
+            ?.contains("List-Unsubscribe=One-Click", ignoreCase = true) == true &&
+            httpUrl.startsWith("https://", ignoreCase = true)
 
         return UnsubscribeInfo(
             httpUrl = httpUrl,
@@ -58,6 +55,9 @@ object UnsubscribeClient {
 
     suspend fun executeOneClickUnsubscribe(url: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            if (!url.startsWith("https://", ignoreCase = true)) {
+                error("One-click unsubscribe requires HTTPS")
+            }
             val form = FormBody.Builder()
                 .add("List-Unsubscribe", "One-Click")
                 .build()
@@ -65,7 +65,7 @@ object UnsubscribeClient {
                 .url(url)
                 .post(form)
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
+            com.chicken.mail.data.remote.SharedHttpClient.instance.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     error("Server returned HTTP ${resp.code}")
                 }

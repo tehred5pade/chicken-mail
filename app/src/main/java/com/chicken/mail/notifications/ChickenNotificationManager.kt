@@ -36,16 +36,9 @@ class ChickenNotificationManager(private val context: Context) {
             setShowBadge(true)
         }
 
-        val syncChannel = NotificationChannel(
-            CHANNEL_PUSH_SERVICE,
-            context.getString(R.string.notification_channel_sync_name),
-            NotificationManager.IMPORTANCE_MIN
-        ).apply {
-            description = context.getString(R.string.notification_channel_sync_desc)
-            setShowBadge(false)
-        }
-
-        manager.createNotificationChannels(listOf(mailChannel, syncChannel))
+        manager.createNotificationChannel(mailChannel)
+        // Clean up legacy ongoing push service notification channel
+        manager.deleteNotificationChannel(CHANNEL_PUSH_SERVICE)
     }
 
     fun showIncomingEmailNotification(

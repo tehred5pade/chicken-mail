@@ -2,7 +2,6 @@ package com.chicken.mail.sync
 
 import android.content.Context
 import android.content.Intent
-import androidx.core.content.ContextCompat
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
@@ -48,11 +47,8 @@ class SyncScheduler(private val context: Context) {
             periodicRequest
         )
 
-        if (settings.pushNotificationsEnabled && settings.refreshInterval.isPush && hasLiveImapAccounts) {
-            startPushService()
-        } else {
-            stopPushService()
-        }
+        // Ensure no persistent foreground notification is shown
+        stopPushService()
     }
 
     fun triggerImmediateSync() {
@@ -102,17 +98,6 @@ class SyncScheduler(private val context: Context) {
             ExistingPeriodicWorkPolicy.KEEP,
             request
         )
-    }
-
-    private fun startPushService() {
-        runCatching {
-            ContextCompat.startForegroundService(
-                context,
-                Intent(context, ImapIdlePushService::class.java).apply {
-                    action = ImapIdlePushService.ACTION_REFRESH_LISTENERS
-                }
-            )
-        }
     }
 
     private fun stopPushService() {

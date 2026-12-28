@@ -520,6 +520,20 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun trustSenderForImages(senderEmail: String) {
+        viewModelScope.launch {
+            settingsRepo.trustSenderForImages(senderEmail)
+            _snackbarEvents.emit("Always loading images from $senderEmail")
+        }
+    }
+
+    fun clearTrustedImageSenders() {
+        viewModelScope.launch {
+            settingsRepo.clearTrustedImageSenders()
+            _snackbarEvents.emit("Cleared trusted image senders")
+        }
+    }
+
     fun checkForUpdates(manual: Boolean, openDialogIfFound: Boolean = manual) {
         if (_updateUiState.value.isChecking || _updateUiState.value.isDownloading) return
         viewModelScope.launch {

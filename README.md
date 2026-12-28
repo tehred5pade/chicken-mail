@@ -30,7 +30,7 @@
 - **Built-in GitHub Auto-Updater**: Automatically checks `tehred5pade/chicken-mail` releases on startup and daily in the background, then downloads and launches Android's installer in-app with one tap.
 
 ## Quick Setup (Android APK)
-1. Download **[Chicken-v0.3.apk](https://github.com/tehred5pade/chicken-mail/raw/apk-releases/Chicken-v0.3.apk)** (or visit the [Releases](https://github.com/tehred5pade/chicken-mail/releases) page) and install it on Android 8.0+.
+1. Download **[Chicken-v0.3.1.apk](https://github.com/tehred5pade/chicken-mail/raw/apk-releases/Chicken-v0.3.1.apk)** (or visit the [Releases](https://github.com/tehred5pade/chicken-mail/releases) page) and install it on Android 8.0+.
 2. Tap **Connect your first email**.
 3. **For Gmail** (no Google Cloud setup required):
    - Leave **Gmail (App Password)** selected (`imap.gmail.com:993` / `smtp.gmail.com:465`).

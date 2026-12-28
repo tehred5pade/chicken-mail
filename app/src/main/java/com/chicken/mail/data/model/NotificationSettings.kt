@@ -10,8 +10,8 @@ enum class RefreshInterval(
     val isPush: Boolean = false
 ) {
     INSTANT_PUSH(
-        label = "Instant Push (IMAP IDLE)",
-        subtitle = "Real-time notifications as emails arrive",
+        label = "Smart Push (No persistent icon)",
+        subtitle = "Instant sync while app is open + quiet 15m background checks",
         intervalMinutes = 15L,
         isPush = true
     ),
@@ -186,7 +186,8 @@ data class AppSettings(
     val aiCustomBaseUrl: String = "",
     val gmailOAuthClientId: String = "",
     val autoCheckUpdates: Boolean = true,
-    val lastNotifiedUpdateTag: String = ""
+    val lastNotifiedUpdateTag: String = "",
+    val trustedImageSenders: Set<String> = emptySet()
 ) {
     companion object {
         val DEFAULT_QUICK_RESPONSES = listOf(

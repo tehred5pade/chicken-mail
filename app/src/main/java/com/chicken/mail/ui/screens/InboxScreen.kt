@@ -283,44 +283,6 @@ fun InboxScreen(
                             }
                         }
                     }
-
-                    if (accounts.size > 1 && searchQuery.isBlank()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            FilterChip(
-                                selected = filter == InboxFilter.UnifiedInbox,
-                                onClick = { viewModel.selectFilter(InboxFilter.UnifiedInbox) },
-                                label = { Text("All Inboxes") },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Outlined.AllInbox,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            )
-                            accounts.filter { it.enabled }.forEach { account ->
-                                FilterChip(
-                                    selected = filter == InboxFilter.SingleAccount(account.id),
-                                    onClick = { viewModel.selectFilter(InboxFilter.SingleAccount(account.id)) },
-                                    label = { Text(account.displayName, maxLines = 1) },
-                                    leadingIcon = {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(10.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(account.colorHex))
-                                        )
-                                    }
-                                )
-                            }
-                        }
-                    }
                 }
             },
             floatingActionButton = {
@@ -358,7 +320,7 @@ fun InboxScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    .padding(horizontal = 14.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -448,15 +410,15 @@ private fun GmailPillSearchBar(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        shape = RoundedCornerShape(28.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(26.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 2.dp
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+                .padding(horizontal = 4.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onMenuClick) {
@@ -626,119 +588,117 @@ private fun EmailListRow(
             .fillMaxWidth()
             .clickable(onClick = onClick)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.Top
-        ) {
-            SenderAvatar(
-                name = thread.primarySenderName,
-                size = 42.dp,
-                accountDotColor = if (showAccountBadge) Color(item.accountColorHex) else null
-            )
-
-            Spacer(Modifier.width(14.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier.width(50.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = thread.primarySenderName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = weight,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                    SenderAvatar(
+                        name = thread.primarySenderName,
+                        size = 38.dp,
+                        accountDotColor = Color(item.accountColorHex)
                     )
-                    if (thread.messageCount > 1) {
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "${thread.messageCount}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
-                    if (thread.hasPgpEncryption) {
-                        Icon(
-                            imageVector = Icons.Outlined.Lock,
-                            contentDescription = "PGP Encrypted",
-                            modifier = Modifier.size(14.dp).padding(end = 2.dp),
-                            tint = Color(0xFF188038)
-                        )
-                    }
-                    if (thread.trackersBlockedCount > 0) {
-                        Icon(
-                            imageVector = Icons.Outlined.Shield,
-                            contentDescription = "Trackers blocked",
-                            modifier = Modifier.size(14.dp).padding(end = 2.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    if (thread.hasAttachments) {
-                        Icon(
-                            imageVector = Icons.Outlined.AttachFile,
-                            contentDescription = "Has attachments",
-                            modifier = Modifier.size(15.dp).padding(end = 2.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = formatRelativeTimestamp(thread.latestTimestamp),
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         fontWeight = if (unread) FontWeight.Bold else FontWeight.Normal,
-                        color = if (unread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (unread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Clip
                     )
                 }
 
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.width(10.dp))
 
-                Text(
-                    text = thread.subject,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = thread.snippet,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = onToggleFlag,
-                        modifier = Modifier.size(32.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Text(
+                            text = thread.primarySenderName,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = weight,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (thread.messageCount > 1) {
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "${thread.messageCount}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (thread.hasPgpEncryption) {
+                            Icon(
+                                imageVector = Icons.Outlined.Lock,
+                                contentDescription = "PGP Encrypted",
+                                modifier = Modifier.size(13.dp).padding(end = 2.dp),
+                                tint = Color(0xFF188038)
+                            )
+                        }
+                        if (thread.trackersBlockedCount > 0) {
+                            Icon(
+                                imageVector = Icons.Outlined.Shield,
+                                contentDescription = "Trackers blocked",
+                                modifier = Modifier.size(13.dp).padding(end = 2.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        if (thread.hasAttachments) {
+                            Icon(
+                                imageVector = Icons.Outlined.AttachFile,
+                                contentDescription = "Has attachments",
+                                modifier = Modifier.size(14.dp).padding(end = 2.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Icon(
                             imageVector = if (thread.isFlagged) Icons.Rounded.Star else Icons.Outlined.StarBorder,
                             contentDescription = if (thread.isFlagged) "Unflag" else "Flag",
                             tint = if (thread.isFlagged) Color(0xFFF4B400) else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(21.dp)
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onToggleFlag)
+                                .padding(2.dp)
                         )
                     }
-                }
 
-                if (showAccountBadge) {
-                    Spacer(Modifier.height(2.dp))
-                    AccountBadgePill(
-                        label = item.accountDisplayName,
-                        colorHex = item.accountColorHex
+                    Text(
+                        text = thread.subject,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Text(
+                        text = thread.snippet,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
+
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+            )
         }
     }
 }

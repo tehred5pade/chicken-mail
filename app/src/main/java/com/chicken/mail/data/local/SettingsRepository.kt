@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.chicken.mail.data.model.AiProvider
 import com.chicken.mail.data.model.AppSettings
@@ -41,6 +42,7 @@ class SettingsRepository(private val context: Context) {
         val GMAIL_OAUTH_CLIENT_ID = stringPreferencesKey("gmail_oauth_client_id")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val LAST_NOTIFIED_UPDATE_TAG = stringPreferencesKey("last_notified_update_tag")
+        val TRUSTED_IMAGE_SENDERS = stringSetPreferencesKey("trusted_image_senders")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -72,7 +74,8 @@ class SettingsRepository(private val context: Context) {
             aiCustomBaseUrl = prefs[Keys.AI_CUSTOM_BASE_URL] ?: "",
             gmailOAuthClientId = prefs[Keys.GMAIL_OAUTH_CLIENT_ID] ?: "",
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
-            lastNotifiedUpdateTag = prefs[Keys.LAST_NOTIFIED_UPDATE_TAG] ?: ""
+            lastNotifiedUpdateTag = prefs[Keys.LAST_NOTIFIED_UPDATE_TAG] ?: "",
+            trustedImageSenders = prefs[Keys.TRUSTED_IMAGE_SENDERS] ?: emptySet()
         )
     }
 
@@ -167,6 +170,19 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setLastNotifiedUpdateTag(tag: String) {
         context.settingsDataStore.edit { it[Keys.LAST_NOTIFIED_UPDATE_TAG] = tag }
+    }
+
+    suspend fun trustSenderForImages(senderEmail: String) {
+        val clean = senderEmail.trim().lowercase()
+        if (clean.isEmpty()) return
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[Keys.TRUSTED_IMAGE_SENDERS] ?: emptySet()
+            prefs[Keys.TRUSTED_IMAGE_SENDERS] = current + clean
+        }
+    }
+
+    suspend fun clearTrustedImageSenders() {
+        context.settingsDataStore.edit { it[Keys.TRUSTED_IMAGE_SENDERS] = emptySet() }
     }
 
     companion object {

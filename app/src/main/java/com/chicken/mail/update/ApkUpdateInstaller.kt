@@ -27,12 +27,7 @@ data class DownloadProgress(
  */
 class ApkUpdateInstaller(
     private val context: Context,
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val httpClient: OkHttpClient = com.chicken.mail.data.remote.SharedHttpClient.instance
 ) {
 
     fun canRequestPackageInstalls(): Boolean = context.packageManager.canRequestPackageInstalls()
@@ -49,11 +44,18 @@ class ApkUpdateInstaller(
         onProgress: (DownloadProgress) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
+            if (!GitHubUpdateChecker.isTrustedGitHubDownloadUrl(release.apkDownloadUrl)) {
+                error("Blocked untrusted APK download host")
+            }
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
             // Clean up older cached APKs
             updatesDir.listFiles()?.forEach { it.delete() }
 
-            val targetFile = File(updatesDir, release.apkFileName.ifBlank { "Chicken-${release.tagName}.apk" })
+            val safeFileName = release.apkFileName
+                .substringAfterLast('/')
+                .substringAfterLast('\\')
+                .ifBlank { "Chicken-${release.tagName}.apk" }
+            val targetFile = File(updatesDir, safeFileName)
             val req = Request.Builder()
                 .url(release.apkDownloadUrl)
                 .header("User-Agent", "Chicken-Android-Updater")

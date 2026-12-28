@@ -205,11 +205,27 @@ fun SettingsScreen(
                 )
                 HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
                 SettingToggleRow(
-                    title = "Block Remote Images by Default",
-                    subtitle = "Prevent remote image pings until you tap Load Images in a message",
-                    checked = settings.blockRemoteImages,
-                    onCheckedChange = viewModel::setBlockRemoteImages
+                    title = "Always Load Images in Emails",
+                    subtitle = "Automatically display remote images inline (when off, you can load images per email or per sender)",
+                    checked = !settings.blockRemoteImages,
+                    onCheckedChange = { autoLoad -> viewModel.setBlockRemoteImages(!autoLoad) }
                 )
+                if (settings.trustedImageSenders.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "${settings.trustedImageSenders.size} trusted sender(s) always load images",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(onClick = viewModel::clearTrustedImageSenders) {
+                            Text("Reset")
+                        }
+                    }
+                }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp),

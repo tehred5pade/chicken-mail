@@ -24,10 +24,7 @@ import java.util.concurrent.TimeUnit
 class GmailApiClient(
     private val credentialStore: CredentialStore,
     private val tokenRefresher: suspend (emailAddress: String) -> String? = { null },
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .build()
+    private val httpClient: OkHttpClient = SharedHttpClient.instance
 ) : EmailProviderClient {
 
     private val baseUrl = "https://gmail.googleapis.com/gmail/v1/users/me"
@@ -268,10 +265,13 @@ class GmailApiClient(
         body: String,
         remoteThreadId: String?
     ): Result<String> = withContext(Dispatchers.IO) {
+        val safeName = ImapSmtpClient.sanitizeHeaderValue(account.displayName)
+        val safeTo = ImapSmtpClient.sanitizeHeaderValue(toAddress)
+        val safeSubject = ImapSmtpClient.sanitizeHeaderValue(subject)
         val mime = buildString {
-            append("From: ${account.displayName} <${account.emailAddress}>\r\n")
-            append("To: $toAddress\r\n")
-            append("Subject: $subject\r\n")
+            append("From: $safeName <${account.emailAddress}>\r\n")
+            append("To: $safeTo\r\n")
+            append("Subject: $safeSubject\r\n")
             append("Content-Type: text/plain; charset=utf-8\r\n\r\n")
             append(body)
         }

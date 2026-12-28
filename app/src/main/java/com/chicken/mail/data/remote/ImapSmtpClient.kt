@@ -78,6 +78,15 @@ class ImapSmtpClient(
 
                 val start = (total - maxThreads + 1).coerceAtLeast(1)
                 val fetched = inbox.getMessages(start, total)
+                // Batch-fetch envelopes and flags in a single IMAP round-trip for efficiency
+                val fp = javax.mail.FetchProfile().apply {
+                    add(javax.mail.FetchProfile.Item.ENVELOPE)
+                    add(javax.mail.FetchProfile.Item.FLAGS)
+                    add(javax.mail.FetchProfile.Item.CONTENT_INFO)
+                    add("List-Unsubscribe")
+                    add("List-Unsubscribe-Post")
+                }
+                inbox.fetch(fetched, fp)
 
                 // Group messages into conversational threads by normalized subject
                 val grouped = linkedMapOf<String, MutableList<EmailMessage>>()
@@ -233,24 +242,30 @@ class ImapSmtpClient(
                 put("mail.smtp.port", account.smtpPort.toString())
                 put("mail.smtp.connectiontimeout", "15000")
                 put("mail.smtp.timeout", "15000")
+                put("mail.smtp.ssl.checkserveridentity", "true")
+                put("mail.smtp.ssl.protocols", "TLSv1.2 TLSv1.3")
                 if (account.smtpPort == 465 || account.useSsl) {
                     put("mail.smtp.ssl.enable", "true")
                 } else {
                     put("mail.smtp.starttls.enable", "true")
+                    put("mail.smtp.starttls.required", "true")
                 }
             }
+            val safeSubject = sanitizeHeaderValue(subject)
+            val safeTo = sanitizeHeaderValue(toAddress)
             val session = Session.getInstance(props, object : Authenticator() {
                 override fun getPasswordAuthentication(): PasswordAuthentication =
                     PasswordAuthentication(account.emailAddress, password)
             })
             val message = MimeMessage(session).apply {
-                setFrom(InternetAddress(account.emailAddress, account.displayName))
-                setRecipients(Message.RecipientType.TO, InternetAddress.parse(toAddress))
-                setSubject(subject, "UTF-8")
+                setFrom(InternetAddress(account.emailAddress, sanitizeHeaderValue(account.displayName)))
+                setRecipients(Message.RecipientType.TO, InternetAddress.parse(safeTo))
+                setSubject(safeSubject, "UTF-8")
                 setText(body, "UTF-8")
                 if (!inReplyTo.isNullOrBlank()) {
-                    setHeader("In-Reply-To", inReplyTo)
-                    setHeader("References", inReplyTo)
+                    val safeReplyId = sanitizeHeaderValue(inReplyTo)
+                    setHeader("In-Reply-To", safeReplyId)
+                    setHeader("References", safeReplyId)
                 }
             }
             Transport.send(message)
@@ -306,8 +321,11 @@ class ImapSmtpClient(
         put("mail.$proto.port", port.toString())
         put("mail.$proto.connectiontimeout", "15000")
         put("mail.$proto.timeout", "20000")
+        put("mail.$proto.ssl.checkserveridentity", "true")
+        put("mail.$proto.ssl.protocols", "TLSv1.2 TLSv1.3")
         if (!useSsl) {
             put("mail.imap.starttls.enable", "true")
+            put("mail.imap.starttls.required", "true")
         }
     }
 
@@ -321,8 +339,10 @@ class ImapSmtpClient(
             if (!fileName.isNullOrBlank()) attachments += fileName
             val content = runCatching { p.content }.getOrNull() ?: return
             when {
-                p.isMimeType("text/plain") && plain.isBlank() -> plain = content.toString()
-                p.isMimeType("text/html") && html.isBlank() -> html = content.toString()
+                p.isMimeType("text/plain") && plain.isBlank() ->
+                    plain = content.toString().take(MAX_BODY_CHARS)
+                p.isMimeType("text/html") && html.isBlank() ->
+                    html = content.toString().take(MAX_BODY_CHARS)
                 content is Multipart -> {
                     for (i in 0 until content.count) {
                         walk(content.getBodyPart(i))
@@ -336,6 +356,11 @@ class ImapSmtpClient(
     }
 
     companion object {
+        private const val MAX_BODY_CHARS = 512 * 1024
+
+        fun sanitizeHeaderValue(value: String): String =
+            value.replace(Regex("""[\r\n]+"""), " ").trim()
+
         fun normalizeSubjectKey(subject: String): String =
             subject.trim()
                 .replace(Regex("""^((re|fwd|fw)\s*:\s*)+""", RegexOption.IGNORE_CASE), "")

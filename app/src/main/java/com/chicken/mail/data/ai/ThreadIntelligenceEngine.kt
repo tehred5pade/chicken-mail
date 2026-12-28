@@ -28,10 +28,7 @@ data class ThreadInsights(
  *   server directly from the device with zero middleman cloud.
  */
 class ThreadIntelligenceEngine(
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
-        .build()
+    private val httpClient: OkHttpClient = com.chicken.mail.data.remote.SharedHttpClient.instance
 ) {
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
@@ -124,7 +121,7 @@ class ThreadIntelligenceEngine(
         apiKey: String,
         transcript: String
     ): ThreadInsights = withContext(Dispatchers.IO) {
-        val url = "$baseUrl/models/$model:generateContent?key=$apiKey"
+        val url = "$baseUrl/models/$model:generateContent"
         val payload = JSONObject().apply {
             put("contents", JSONArray().put(
                 JSONObject().put("parts", JSONArray().put(
@@ -135,6 +132,7 @@ class ThreadIntelligenceEngine(
         }
         val req = Request.Builder()
             .url(url)
+            .header("x-goog-api-key", apiKey)
             .post(payload.toString().toRequestBody(jsonType))
             .build()
 
