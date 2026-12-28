@@ -32,8 +32,8 @@ android {
         applicationId = "com.chicken.mail"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.4"
+        versionCode = 10
+        versionName = "0.4.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GMAIL_OAUTH_CLIENT_ID", "\"$gmailOAuthClientId\"")
@@ -76,14 +76,14 @@ android {
 
     buildTypes {
         debug {
-            if (signingConfigs.getByName("chicken").storeFile != null) {
-                signingConfig = signingConfigs.getByName("chicken")
+            signingConfigs.findByName("chicken")?.takeIf { it.storeFile != null }?.let {
+                signingConfig = it
             }
         }
         release {
             isMinifyEnabled = false
-            if (signingConfigs.getByName("chicken").storeFile != null) {
-                signingConfig = signingConfigs.getByName("chicken")
+            signingConfigs.findByName("chicken")?.takeIf { it.storeFile != null }?.let {
+                signingConfig = it
             }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

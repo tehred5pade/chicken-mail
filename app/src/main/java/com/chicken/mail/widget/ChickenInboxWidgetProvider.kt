@@ -43,12 +43,21 @@ class ChickenInboxWidgetProvider : AppWidgetProvider() {
                 val mode = intent.getStringExtra(EXTRA_ITEM_MODE) ?: MODE_OPEN
                 if (mode == MODE_ARCHIVE) {
                     val pending = goAsync()
-                    CoroutineScope(Dispatchers.IO).launch {
+                    val handler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
+                    CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO + handler).launch {
                         try {
-                            app.mailRepository.moveToFolder(threadId, MailFolder.ARCHIVE)
-                            notifyAllWidgets(context)
+                            kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                                app.mailRepository.moveToFolder(
+                                    threadId = threadId,
+                                    folder = MailFolder.ARCHIVE,
+                                    remoteSyncScope = app.appScope
+                                )
+                                notifyAllWidgets(context)
+                            }
+                        } catch (_: Throwable) {
+                            // Never crash from widget broadcast
                         } finally {
-                            pending.finish()
+                            runCatching { pending.finish() }
                         }
                     }
                 } else {
@@ -56,7 +65,7 @@ class ChickenInboxWidgetProvider : AppWidgetProvider() {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                         putExtra(ChickenNotificationManager.EXTRA_THREAD_ID, threadId)
                     }
-                    context.startActivity(openIntent)
+                    runCatching { context.startActivity(openIntent) }
                 }
             }
 
@@ -77,12 +86,15 @@ class ChickenInboxWidgetProvider : AppWidgetProvider() {
         const val EXTRA_OPEN_COMPOSE = "extra_open_compose"
 
         fun notifyAllWidgets(context: Context) {
-            val manager = AppWidgetManager.getInstance(context)
-            val component = ComponentName(context, ChickenInboxWidgetProvider::class.java)
-            val ids = manager.getAppWidgetIds(component)
-            if (ids.isNotEmpty()) {
-                manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_list)
-                ids.forEach { updateWidget(context, manager, it) }
+            runCatching {
+                val manager = AppWidgetManager.getInstance(context)
+                val component = ComponentName(context, ChickenInboxWidgetProvider::class.java)
+                val ids = manager.getAppWidgetIds(component)
+                if (ids.isNotEmpty()) {
+                    @Suppress("DEPRECATION")
+                    manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_list)
+                    ids.forEach { updateWidget(context, manager, it) }
+                }
             }
         }
 

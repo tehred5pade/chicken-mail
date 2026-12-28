@@ -1,0 +1,3 @@
+- Fix crash/ANR when deleting, archiving, or marking emails read from the notification shade or home screen widget (dismisses immediately, catches all errors safely, and runs remote IMAP/Gmail sync off the BroadcastReceiver timeout)
+- Guard blank sender/account names and SecurityException edge cases in notification rendering
+- Fix F-Droid buildserver signingConfigs stripping compatibility in app/build.gradle.kts

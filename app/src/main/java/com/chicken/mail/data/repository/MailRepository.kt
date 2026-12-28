@@ -21,6 +21,7 @@ import com.chicken.mail.data.remote.ImapSmtpClient
 import com.chicken.mail.notifications.ChickenNotificationManager
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.util.UUID
@@ -627,54 +628,96 @@ class MailRepository(
         return Result.success(newThread)
     }
 
-    suspend fun markThreadRead(threadId: String, isRead: Boolean) {
+    suspend fun markThreadRead(
+        threadId: String,
+        isRead: Boolean,
+        remoteSyncScope: kotlinx.coroutines.CoroutineScope? = null
+    ) {
+        if (isRead) notificationManager.cancelThreadNotification(threadId)
         dao.setThreadUnread(threadId, !isRead)
         dao.setMessagesRead(threadId, isRead)
+        onInboxChanged()
+
         val thread = dao.getThreadById(threadId) ?: return
         val account = dao.getAccountById(thread.accountId) ?: return
-        when (account.providerType) {
-            ProviderType.GMAIL_OAUTH -> gmailApiClient.setRead(account, thread, isRead)
-            ProviderType.IMAP_SMTP -> imapSmtpClient.setRead(account, thread, isRead)
-            ProviderType.DEMO -> Unit
+        val syncBlock: suspend () -> Unit = {
+            runCatching {
+                when (account.providerType) {
+                    ProviderType.GMAIL_OAUTH -> gmailApiClient.setRead(account, thread, isRead)
+                    ProviderType.IMAP_SMTP -> imapSmtpClient.setRead(account, thread, isRead)
+                    ProviderType.DEMO -> Unit
+                }
+            }
         }
-        if (isRead) notificationManager.cancelThreadNotification(threadId)
-        onInboxChanged()
+        if (remoteSyncScope != null) {
+            remoteSyncScope.launch { syncBlock() }
+        } else {
+            syncBlock()
+        }
     }
 
-    suspend fun toggleFlag(threadId: String): Boolean {
+    suspend fun toggleFlag(
+        threadId: String,
+        remoteSyncScope: kotlinx.coroutines.CoroutineScope? = null
+    ): Boolean {
         val thread = dao.getThreadById(threadId) ?: return false
         val newFlagged = !thread.isFlagged
         dao.setThreadFlagged(threadId, newFlagged)
-        val account = dao.getAccountById(thread.accountId) ?: return newFlagged
-        when (account.providerType) {
-            ProviderType.GMAIL_OAUTH -> gmailApiClient.setFlagged(account, thread, newFlagged)
-            ProviderType.IMAP_SMTP -> imapSmtpClient.setFlagged(account, thread, newFlagged)
-            ProviderType.DEMO -> Unit
-        }
         onInboxChanged()
+
+        val account = dao.getAccountById(thread.accountId) ?: return newFlagged
+        val syncBlock: suspend () -> Unit = {
+            runCatching {
+                when (account.providerType) {
+                    ProviderType.GMAIL_OAUTH -> gmailApiClient.setFlagged(account, thread, newFlagged)
+                    ProviderType.IMAP_SMTP -> imapSmtpClient.setFlagged(account, thread, newFlagged)
+                    ProviderType.DEMO -> Unit
+                }
+            }
+        }
+        if (remoteSyncScope != null) {
+            remoteSyncScope.launch { syncBlock() }
+        } else {
+            syncBlock()
+        }
         return newFlagged
     }
 
-    suspend fun moveToFolder(threadId: String, folder: MailFolder) {
-        val thread = dao.getThreadById(threadId) ?: return
-        dao.setThreadFolder(threadId, folder)
-        val account = dao.getAccountById(thread.accountId)
-        if (folder == MailFolder.TRASH) {
-            when (account?.providerType) {
-                ProviderType.GMAIL_OAUTH -> gmailApiClient.moveToTrash(account, thread)
-                ProviderType.IMAP_SMTP -> imapSmtpClient.moveToTrash(account, thread)
-                else -> Unit
-            }
-            notificationManager.cancelThreadNotification(threadId)
-        } else if (folder == MailFolder.ARCHIVE) {
-            when (account?.providerType) {
-                ProviderType.GMAIL_OAUTH -> gmailApiClient.archiveThread(account, thread)
-                ProviderType.IMAP_SMTP -> imapSmtpClient.archiveThread(account, thread)
-                else -> Unit
-            }
+    suspend fun moveToFolder(
+        threadId: String,
+        folder: MailFolder,
+        remoteSyncScope: kotlinx.coroutines.CoroutineScope? = null
+    ) {
+        if (folder == MailFolder.TRASH || folder == MailFolder.ARCHIVE) {
             notificationManager.cancelThreadNotification(threadId)
         }
+        val thread = dao.getThreadById(threadId) ?: return
+        dao.setThreadFolder(threadId, folder)
         onInboxChanged()
+
+        val account = dao.getAccountById(thread.accountId) ?: return
+        val syncBlock: suspend () -> Unit = {
+            runCatching {
+                if (folder == MailFolder.TRASH) {
+                    when (account.providerType) {
+                        ProviderType.GMAIL_OAUTH -> gmailApiClient.moveToTrash(account, thread)
+                        ProviderType.IMAP_SMTP -> imapSmtpClient.moveToTrash(account, thread)
+                        ProviderType.DEMO -> Unit
+                    }
+                } else if (folder == MailFolder.ARCHIVE) {
+                    when (account.providerType) {
+                        ProviderType.GMAIL_OAUTH -> gmailApiClient.archiveThread(account, thread)
+                        ProviderType.IMAP_SMTP -> imapSmtpClient.archiveThread(account, thread)
+                        ProviderType.DEMO -> Unit
+                    }
+                }
+            }
+        }
+        if (remoteSyncScope != null) {
+            remoteSyncScope.launch { syncBlock() }
+        } else {
+            syncBlock()
+        }
     }
 
     /**

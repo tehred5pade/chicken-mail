@@ -63,24 +63,28 @@ class ChickenNotificationManager(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val safeSenderName = message.senderName.ifBlank { message.senderEmail.ifBlank { "Unknown" } }
+        val safeAccountName = account.displayName.ifBlank { account.emailAddress.ifBlank { "Me" } }
+        val safeBody = message.bodyPlain.ifBlank { thread.subject.ifBlank { "(New email)" } }
+
         val senderPerson = Person.Builder()
-            .setName(message.senderName)
-            .setKey(message.senderEmail)
+            .setName(safeSenderName)
+            .setKey(message.senderEmail.ifBlank { safeSenderName })
             .build()
 
         val mePerson = Person.Builder()
-            .setName(account.displayName)
-            .setKey(account.emailAddress)
+            .setName(safeAccountName)
+            .setKey(account.emailAddress.ifBlank { safeAccountName })
             .build()
 
         val messagingStyle = NotificationCompat.MessagingStyle(mePerson)
-            .setConversationTitle("${thread.subject} · ${account.displayName}")
-            .addMessage(message.bodyPlain, message.timestamp, senderPerson)
+            .setConversationTitle("${thread.subject.ifBlank { "(No subject)" }} · $safeAccountName")
+            .addMessage(safeBody, message.timestamp, senderPerson)
 
         val builder = NotificationCompat.Builder(context, CHANNEL_INCOMING_MAIL)
             .setSmallIcon(R.drawable.ic_chicken_notification)
-            .setContentTitle(message.senderName)
-            .setContentText(message.bodyPlain)
+            .setContentTitle(safeSenderName)
+            .setContentText(safeBody)
             .setSubText(account.emailAddress)
             .setStyle(messagingStyle)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
@@ -105,7 +109,7 @@ class ChickenNotificationManager(private val context: Context) {
                 )
             }
 
-        NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+        runCatching { NotificationManagerCompat.from(context).notify(notificationId, builder.build()) }
     }
 
     fun showReplySentConfirmation(threadId: String, replyText: String) {
@@ -118,7 +122,7 @@ class ChickenNotificationManager(private val context: Context) {
             .setTimeoutAfter(2500L)
             .setAutoCancel(true)
             .build()
-        NotificationManagerCompat.from(context).notify(notificationId, notification)
+        runCatching { NotificationManagerCompat.from(context).notify(notificationId, notification) }
     }
 
     fun showActionFeedback(threadId: String, title: String, subtitle: String) {
@@ -131,11 +135,11 @@ class ChickenNotificationManager(private val context: Context) {
             .setTimeoutAfter(2000L)
             .setAutoCancel(true)
             .build()
-        NotificationManagerCompat.from(context).notify(notificationId, notification)
+        runCatching { NotificationManagerCompat.from(context).notify(notificationId, notification) }
     }
 
     fun cancelThreadNotification(threadId: String) {
-        NotificationManagerCompat.from(context).cancel(notificationIdFor(threadId))
+        runCatching { NotificationManagerCompat.from(context).cancel(notificationIdFor(threadId)) }
     }
 
     fun showUpdateAvailableNotification(release: com.chicken.mail.update.ReleaseInfo) {
@@ -158,7 +162,7 @@ class ChickenNotificationManager(private val context: Context) {
             .setAutoCancel(true)
             .setContentIntent(pending)
             .build()
-        NotificationManagerCompat.from(context).notify(UPDATE_NOTIFICATION_ID, notification)
+        runCatching { NotificationManagerCompat.from(context).notify(UPDATE_NOTIFICATION_ID, notification) }
     }
 
     private fun buildNotificationAction(

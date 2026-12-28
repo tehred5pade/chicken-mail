@@ -14,14 +14,19 @@ class BootCompletedReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
         val app = context.applicationContext as? ChickenApp ?: return
         val pending = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        val handler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
+        CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO + handler).launch {
             try {
-                val settings = app.settingsRepository.getCurrentSettings()
-                val hasImap = app.database.emailDao().getEnabledAccounts()
-                    .any { it.providerType == ProviderType.IMAP_SMTP }
-                app.syncScheduler.applySchedule(settings, hasLiveImapAccounts = hasImap)
+                kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                    val settings = app.settingsRepository.getCurrentSettings()
+                    val hasImap = app.database.emailDao().getEnabledAccounts()
+                        .any { it.providerType == ProviderType.IMAP_SMTP }
+                    app.syncScheduler.applySchedule(settings, hasLiveImapAccounts = hasImap)
+                }
+            } catch (_: Throwable) {
+                // Never crash on device boot
             } finally {
-                pending.finish()
+                runCatching { pending.finish() }
             }
         }
     }

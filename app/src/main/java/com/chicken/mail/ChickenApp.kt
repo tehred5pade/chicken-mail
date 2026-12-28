@@ -19,7 +19,8 @@ import kotlinx.coroutines.launch
 
 class ChickenApp : Application() {
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val exceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
+    internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
 
     lateinit var database: ChickenDatabase
         private set
