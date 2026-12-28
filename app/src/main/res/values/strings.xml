@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Chicken</string>
+    <string name="notification_channel_mail_name">Incoming Mail</string>
+    <string name="notification_channel_mail_desc">Instant push notifications and quick replies for new emails</string>
+    <string name="notification_channel_sync_name">Background Push Service</string>
+    <string name="notification_channel_sync_desc">Keeps instant IMAP push connections alive</string>
+</resources>

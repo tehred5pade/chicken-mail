@@ -1,0 +1,40 @@
+package com.chicken.mail.data.model
+
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(
+    tableName = "email_messages",
+    foreignKeys = [
+        ForeignKey(
+            entity = EmailThread::class,
+            parentColumns = ["id"],
+            childColumns = ["threadId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index("threadId"),
+        Index("timestamp")
+    ]
+)
+data class EmailMessage(
+    @PrimaryKey val id: String,
+    val threadId: String,
+    val accountId: String,
+    val remoteMessageId: String = "",
+    val senderName: String,
+    val senderEmail: String,
+    val recipientEmails: String,
+    val subject: String,
+    /** Cleaned conversational text rendered in the text-message bubble. */
+    val bodyPlain: String,
+    /** Preserved quoted reply history or signature, expandable on demand. */
+    val bodyQuoted: String = "",
+    val timestamp: Long,
+    val isFromMe: Boolean = false,
+    val isRead: Boolean = false,
+    val attachmentNames: String = ""
+)

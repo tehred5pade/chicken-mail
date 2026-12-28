@@ -1,0 +1,88 @@
+package com.chicken.mail.sync
+
+import android.content.Context
+import android.content.Intent
+import androidx.core.content.ContextCompat
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import com.chicken.mail.data.model.AppSettings
+import com.chicken.mail.data.model.RefreshInterval
+import java.util.concurrent.TimeUnit
+
+class SyncScheduler(private val context: Context) {
+
+    fun applySchedule(settings: AppSettings, hasLiveImapAccounts: Boolean = false) {
+        val workManager = WorkManager.getInstance(context)
+
+        if (!settings.pushNotificationsEnabled && settings.refreshInterval == RefreshInterval.MANUAL) {
+            workManager.cancelUniqueWork(UNIQUE_PERIODIC_WORK)
+            stopPushService()
+            return
+        }
+
+        if (settings.refreshInterval == RefreshInterval.MANUAL) {
+            workManager.cancelUniqueWork(UNIQUE_PERIODIC_WORK)
+            stopPushService()
+            return
+        }
+
+        val intervalMinutes = settings.refreshInterval.intervalMinutes.coerceAtLeast(15L)
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+
+        val periodicRequest = PeriodicWorkRequestBuilder<EmailSyncWorker>(
+            intervalMinutes,
+            TimeUnit.MINUTES
+        )
+            .setConstraints(constraints)
+            .build()
+
+        workManager.enqueueUniquePeriodicWork(
+            UNIQUE_PERIODIC_WORK,
+            ExistingPeriodicWorkPolicy.UPDATE,
+            periodicRequest
+        )
+
+        if (settings.pushNotificationsEnabled && settings.refreshInterval.isPush && hasLiveImapAccounts) {
+            startPushService()
+        } else {
+            stopPushService()
+        }
+    }
+
+    fun triggerImmediateSync() {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val request = OneTimeWorkRequestBuilder<EmailSyncWorker>()
+            .setConstraints(constraints)
+            .build()
+        WorkManager.getInstance(context).enqueue(request)
+    }
+
+    private fun startPushService() {
+        runCatching {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, ImapIdlePushService::class.java).apply {
+                    action = ImapIdlePushService.ACTION_REFRESH_LISTENERS
+                }
+            )
+        }
+    }
+
+    private fun stopPushService() {
+        runCatching {
+            context.stopService(Intent(context, ImapIdlePushService::class.java))
+        }
+    }
+
+    companion object {
+        private const val UNIQUE_PERIODIC_WORK = "chicken_periodic_email_sync"
+    }
+}

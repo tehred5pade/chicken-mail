@@ -1,0 +1,26 @@
+# Built application files
+*.apk
+*.aar
+*.ap_
+*.aab
+
+# Signing keys and secrets (NEVER commit!)
+signing/
+*.jks
+*.keystore
+keystore.properties
+
+# Local configuration
+local.properties
+
+# Gradle & IDE files
+.gradle/
+.kotlin/
+build/
+app/build/
+.idea/
+*.iml
+captures/
+.cxx/
+.externalNativeBuild/
+.DS_Store
