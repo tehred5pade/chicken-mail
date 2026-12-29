@@ -4,7 +4,6 @@
 
 ## Features
 ### Messaging & Unified Inbox
-- **Black Silkie Chicken Icon**: Custom adaptive, round, and Android 13+ monochrome launcher & status bar icons.
 - **Smart Business vs. Personal View**: Automatically opens suspected business, newsletter, receipt, and automated emails in **Original Gmail-style HTML view**, while opening personal emails from individuals in **SMS-style chat bubbles** (with a one-tap toggle to switch anytime and swipe right/left between newer & older emails).
 - **Unified Multi-Account Inbox**: Combine Gmail, Outlook/Hotmail, Yahoo, iCloud, Fastmail, and custom IMAP/SMTP addresses into one color-coded **All Inboxes** list with fast parallel/incremental refresh, per-account **Load 500 / Load All** in Settings, per-account **Email Signatures**, **Clear Trash**, and two-way desktop sync (Read, Star, Archive, Trash, Empty Trash).
 - **Material 3, True AMOLED Black (`#000000`), & Black Launch Screen**: Pair Material You dynamic color with a pitch-black OLED dark mode toggle and a clean pure-black splash launch screen.
