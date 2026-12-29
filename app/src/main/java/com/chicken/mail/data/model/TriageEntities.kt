@@ -35,3 +35,26 @@ data class ScheduledMessage(
     val scheduledEpochMs: Long,
     val status: ScheduledSendStatus = ScheduledSendStatus.PENDING
 )
+
+enum class PendingSyncActionType {
+    SET_READ,
+    SET_FLAGGED,
+    MOVE_TRASH,
+    ARCHIVE
+}
+
+@Entity(tableName = "pending_sync_actions")
+data class PendingSyncAction(
+    @PrimaryKey val id: String,
+    val accountId: String,
+    val threadId: String,
+    val actionType: PendingSyncActionType,
+    val boolValue: Boolean = false,
+    val createdAtEpochMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "notified_messages")
+data class NotifiedMessage(
+    @PrimaryKey val messageId: String,
+    val notifiedAtEpochMs: Long = System.currentTimeMillis()
+)

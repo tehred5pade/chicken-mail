@@ -374,7 +374,12 @@ class GmailApiClient(
         }
     }
 
-    override suspend fun setRead(account: EmailAccount, thread: EmailThread, isRead: Boolean): Result<Unit> =
+    override suspend fun setRead(
+        account: EmailAccount,
+        thread: EmailThread,
+        isRead: Boolean,
+        threadMessages: List<EmailMessage>
+    ): Result<Unit> =
         modifyThreadLabels(
             account = account,
             remoteThreadId = thread.remoteThreadId,
@@ -382,7 +387,12 @@ class GmailApiClient(
             removeLabels = if (isRead) listOf("UNREAD") else emptyList()
         )
 
-    override suspend fun setFlagged(account: EmailAccount, thread: EmailThread, isFlagged: Boolean): Result<Unit> =
+    override suspend fun setFlagged(
+        account: EmailAccount,
+        thread: EmailThread,
+        isFlagged: Boolean,
+        threadMessages: List<EmailMessage>
+    ): Result<Unit> =
         modifyThreadLabels(
             account = account,
             remoteThreadId = thread.remoteThreadId,
@@ -390,7 +400,11 @@ class GmailApiClient(
             removeLabels = if (isFlagged) emptyList() else listOf("STARRED")
         )
 
-    override suspend fun moveToTrash(account: EmailAccount, thread: EmailThread): Result<Unit> =
+    override suspend fun moveToTrash(
+        account: EmailAccount,
+        thread: EmailThread,
+        threadMessages: List<EmailMessage>
+    ): Result<Unit> =
         withContext(Dispatchers.IO) {
             if (thread.remoteThreadId.isBlank()) return@withContext Result.success(Unit)
             executeWithAuthRetry(account) { token ->
@@ -402,7 +416,11 @@ class GmailApiClient(
             }.map { Unit }
         }
 
-    override suspend fun archiveThread(account: EmailAccount, thread: EmailThread): Result<Unit> =
+    override suspend fun archiveThread(
+        account: EmailAccount,
+        thread: EmailThread,
+        threadMessages: List<EmailMessage>
+    ): Result<Unit> =
         modifyThreadLabels(
             account = account,
             remoteThreadId = thread.remoteThreadId,

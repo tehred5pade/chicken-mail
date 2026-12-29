@@ -125,13 +125,10 @@ fun ChatThreadScreen(
         pageCount = { pagerThreadIds.size }
     )
 
-    // Automatically mark newly swiped-to email as read
+    // Automatically mark opened or swiped-to email as read (checks Room directly so cold notification opens work)
     LaunchedEffect(pagerState.currentPage, pagerThreadIds) {
         val activeId = pagerThreadIds.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
-        val activeItem = allThreads.firstOrNull { it.thread.id == activeId }
-        if (activeItem?.thread?.isUnread == true) {
-            viewModel.markThreadRead(activeId, isRead = true)
-        }
+        viewModel.markThreadReadIfUnread(activeId)
     }
 
     HorizontalPager(

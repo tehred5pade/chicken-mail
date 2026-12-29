@@ -1,0 +1,4 @@
+- Fix old emails flipping back to unread and firing duplicate notifications when new mail arrives.
+- Switch Room thread/message writes to @Upsert so syncing new replies never cascade-deletes cached messages.
+- Use permanent IMAP UIDs and multi-message thread matching so Read, Star, Archive, and Trash always stick on the mail server.
+- Add a persistent pending-sync queue (flushed before every sync) and notification deduplication, and fix marking read when opening emails directly from notifications.

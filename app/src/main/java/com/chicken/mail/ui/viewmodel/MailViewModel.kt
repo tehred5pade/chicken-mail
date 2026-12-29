@@ -258,29 +258,41 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun markThreadRead(threadId: String, isRead: Boolean) {
-        viewModelScope.launch { repo.markThreadRead(threadId, isRead) }
+        viewModelScope.launch {
+            repo.markThreadRead(threadId, isRead, remoteSyncScope = app.appScope)
+        }
+    }
+
+    fun markThreadReadIfUnread(threadId: String) {
+        viewModelScope.launch {
+            repo.markThreadReadIfUnread(threadId, remoteSyncScope = app.appScope)
+        }
     }
 
     fun toggleFlag(threadId: String) {
-        viewModelScope.launch { repo.toggleFlag(threadId) }
+        viewModelScope.launch {
+            repo.toggleFlag(threadId, remoteSyncScope = app.appScope)
+        }
     }
 
     fun deleteThread(threadId: String) {
         viewModelScope.launch {
-            repo.moveToFolder(threadId, MailFolder.TRASH)
+            repo.moveToFolder(threadId, MailFolder.TRASH, remoteSyncScope = app.appScope)
             _snackbarEvents.emit("Moved to Trash")
         }
     }
 
     fun archiveThread(threadId: String) {
         viewModelScope.launch {
-            repo.moveToFolder(threadId, MailFolder.ARCHIVE)
+            repo.moveToFolder(threadId, MailFolder.ARCHIVE, remoteSyncScope = app.appScope)
             _snackbarEvents.emit("Archived conversation")
         }
     }
 
     fun restoreToInbox(threadId: String) {
-        viewModelScope.launch { repo.moveToFolder(threadId, MailFolder.INBOX) }
+        viewModelScope.launch {
+            repo.moveToFolder(threadId, MailFolder.INBOX, remoteSyncScope = app.appScope)
+        }
     }
 
     fun snoozeThread(threadId: String, untilEpochMs: Long, label: String) {

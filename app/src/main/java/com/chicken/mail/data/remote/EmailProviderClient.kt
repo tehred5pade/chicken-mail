@@ -8,7 +8,8 @@ data class MessageFlagUpdate(
     val threadId: String,
     val messageId: String,
     val isRead: Boolean,
-    val isFlagged: Boolean
+    val isFlagged: Boolean,
+    val imapUid: Long = 0L
 )
 
 data class SyncResult(
@@ -44,9 +45,31 @@ interface EmailProviderClient {
         body: String
     ): Result<String>
 
-    suspend fun setRead(account: EmailAccount, thread: EmailThread, isRead: Boolean): Result<Unit>
-    suspend fun setFlagged(account: EmailAccount, thread: EmailThread, isFlagged: Boolean): Result<Unit>
-    suspend fun moveToTrash(account: EmailAccount, thread: EmailThread): Result<Unit>
-    suspend fun archiveThread(account: EmailAccount, thread: EmailThread): Result<Unit> = Result.success(Unit)
+    suspend fun setRead(
+        account: EmailAccount,
+        thread: EmailThread,
+        isRead: Boolean,
+        threadMessages: List<EmailMessage> = emptyList()
+    ): Result<Unit>
+
+    suspend fun setFlagged(
+        account: EmailAccount,
+        thread: EmailThread,
+        isFlagged: Boolean,
+        threadMessages: List<EmailMessage> = emptyList()
+    ): Result<Unit>
+
+    suspend fun moveToTrash(
+        account: EmailAccount,
+        thread: EmailThread,
+        threadMessages: List<EmailMessage> = emptyList()
+    ): Result<Unit>
+
+    suspend fun archiveThread(
+        account: EmailAccount,
+        thread: EmailThread,
+        threadMessages: List<EmailMessage> = emptyList()
+    ): Result<Unit> = Result.success(Unit)
+
     suspend fun emptyTrash(account: EmailAccount): Result<Unit> = Result.success(Unit)
 }

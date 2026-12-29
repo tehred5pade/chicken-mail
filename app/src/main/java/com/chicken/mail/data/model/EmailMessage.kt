@@ -43,5 +43,7 @@ data class EmailMessage(
     val remoteImageUrls: String = "",
     val trackersBlockedCount: Int = 0,
     val isPgpEncrypted: Boolean = false,
-    val isPgpSigned: Boolean = false
+    val isPgpSigned: Boolean = false,
+    /** Permanent per-folder IMAP UID (0 for Gmail API or legacy rows before v0.4.4). */
+    val imapUid: Long = 0L
 )

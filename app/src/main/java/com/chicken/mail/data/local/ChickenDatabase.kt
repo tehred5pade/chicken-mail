@@ -12,6 +12,9 @@ import com.chicken.mail.data.model.EmailAccount
 import com.chicken.mail.data.model.EmailMessage
 import com.chicken.mail.data.model.EmailThread
 import com.chicken.mail.data.model.MailFolder
+import com.chicken.mail.data.model.NotifiedMessage
+import com.chicken.mail.data.model.PendingSyncAction
+import com.chicken.mail.data.model.PendingSyncActionType
 import com.chicken.mail.data.model.ProviderType
 import com.chicken.mail.data.model.ScheduledMessage
 import com.chicken.mail.data.model.ScheduledSendStatus
@@ -46,6 +49,13 @@ class ChickenConverters {
     @TypeConverter
     fun toScheduledSendStatus(value: String): ScheduledSendStatus =
         ScheduledSendStatus.entries.firstOrNull { it.name == value } ?: ScheduledSendStatus.PENDING
+
+    @TypeConverter
+    fun fromPendingSyncActionType(value: PendingSyncActionType): String = value.name
+
+    @TypeConverter
+    fun toPendingSyncActionType(value: String): PendingSyncActionType =
+        PendingSyncActionType.entries.firstOrNull { it.name == value } ?: PendingSyncActionType.SET_READ
 }
 
 @Database(
@@ -54,9 +64,11 @@ class ChickenConverters {
         EmailThread::class,
         EmailMessage::class,
         ScreenedSender::class,
-        ScheduledMessage::class
+        ScheduledMessage::class,
+        PendingSyncAction::class,
+        NotifiedMessage::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 @TypeConverters(ChickenConverters::class)
@@ -121,6 +133,32 @@ abstract class ChickenDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE email_messages ADD COLUMN imapUid INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS pending_sync_actions (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        accountId TEXT NOT NULL,
+                        threadId TEXT NOT NULL,
+                        actionType TEXT NOT NULL,
+                        boolValue INTEGER NOT NULL,
+                        createdAtEpochMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS notified_messages (
+                        messageId TEXT NOT NULL PRIMARY KEY,
+                        notifiedAtEpochMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): ChickenDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -128,7 +166,7 @@ abstract class ChickenDatabase : RoomDatabase() {
                     ChickenDatabase::class.java,
                     "chicken_mail.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

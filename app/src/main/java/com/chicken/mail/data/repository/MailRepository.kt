@@ -9,6 +9,9 @@ import com.chicken.mail.data.model.EmailAccount
 import com.chicken.mail.data.model.EmailMessage
 import com.chicken.mail.data.model.EmailThread
 import com.chicken.mail.data.model.MailFolder
+import com.chicken.mail.data.model.NotifiedMessage
+import com.chicken.mail.data.model.PendingSyncAction
+import com.chicken.mail.data.model.PendingSyncActionType
 import com.chicken.mail.data.model.ProviderType
 import com.chicken.mail.data.model.ScheduledMessage
 import com.chicken.mail.data.model.ScheduledSendStatus
@@ -24,6 +27,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
 data class SyncSummary(
@@ -58,6 +63,10 @@ class MailRepository(
 
     private val imapOffsetByAccount = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val gmailNextPageByAccount = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val accountSyncMutexes = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+
+    private fun mutexFor(accountId: String): Mutex =
+        accountSyncMutexes.computeIfAbsent(accountId) { Mutex() }
 
     fun observeUnifiedInbox(folder: MailFolder): Flow<List<ThreadWithAccount>> =
         dao.observeUnifiedThreadsByFolder(folder).map { list -> list.map { it.toModel() } }
@@ -149,6 +158,8 @@ class MailRepository(
         credentialStore.clearAccount(accountId)
         imapOffsetByAccount.remove(accountId)
         gmailNextPageByAccount.remove(accountId)
+        accountSyncMutexes.remove(accountId)
+        dao.deletePendingSyncActionsForAccount(accountId)
         dao.deleteAccount(accountId)
         onInboxChanged()
     }
@@ -186,15 +197,38 @@ class MailRepository(
         account: EmailAccount,
         settings: com.chicken.mail.data.model.AppSettings,
         notifyNewMail: Boolean
-    ): SyncSummary {
+    ): SyncSummary = mutexFor(account.id).withLock {
         val client = when (account.providerType) {
             ProviderType.GMAIL_OAUTH -> gmailApiClient
             ProviderType.IMAP_SMTP -> imapSmtpClient
-            ProviderType.DEMO -> return SyncSummary(0)
+            ProviderType.DEMO -> return@withLock SyncSummary(0)
         }
+
+        // 1. Push any queued local actions (Mark Read, Star, Trash, Archive) to the server FIRST
+        // so server sync never reverts an email you already opened or deleted.
+        flushPendingActionsLocked(account)
+
+        // Any action that still couldn't be pushed (e.g. transient server error) remains protected locally.
+        val remainingPending = dao.getPendingSyncActionsForAccount(account.id)
+        val pendingReadByThread = remainingPending
+            .filter { it.actionType == PendingSyncActionType.SET_READ }
+            .associate { it.threadId to it.boolValue }
+        val pendingFlagByThread = remainingPending
+            .filter { it.actionType == PendingSyncActionType.SET_FLAGGED }
+            .associate { it.threadId to it.boolValue }
+        val pendingFolderByThread = remainingPending
+            .mapNotNull { act ->
+                when (act.actionType) {
+                    PendingSyncActionType.MOVE_TRASH -> act.threadId to MailFolder.TRASH
+                    PendingSyncActionType.ARCHIVE -> act.threadId to MailFolder.ARCHIVE
+                    else -> null
+                }
+            }
+            .toMap()
 
         val existingIds = dao.getExistingMessageIds(account.id).toSet()
         val cachedIds = dao.getCachedMessageIds(account.id).toSet()
+        val notifiedIds = dao.getNotifiedMessageIds().toSet()
         val result = client.syncRecentMail(
             account = account,
             maxThreads = 25,
@@ -202,39 +236,80 @@ class MailRepository(
             offsetFromNewest = 0
         )
         if (result.error != null) {
-            return SyncSummary(0, listOf("${account.emailAddress}: ${result.error}"))
+            return@withLock SyncSummary(0, listOf("${account.emailAddress}: ${result.error}"))
         }
 
         if (!result.nextPageToken.isNullOrBlank() && !gmailNextPageByAccount.containsKey(account.id)) {
             gmailNextPageByAccount[account.id] = result.nextPageToken
         }
 
-        // Fast-path flag refresh for cached messages without re-downloading MIME bodies
+        // Fast-path flag refresh & IMAP UID backfill for cached messages without re-downloading MIME bodies
         if (result.flagUpdates.isNotEmpty()) {
             val byThread = result.flagUpdates.groupBy { it.threadId }
             byThread.forEach { (threadId, updates) ->
-                val anyUnread = updates.any { !it.isRead }
-                val anyFlagged = updates.any { it.isFlagged }
-                dao.updateThreadFlags(threadId, isUnread = anyUnread, isFlagged = anyFlagged)
-                updates.forEach { u -> dao.setSingleMessageRead(u.messageId, u.isRead) }
+                val pendingRead = pendingReadByThread[threadId]
+                val pendingFlag = pendingFlagByThread[threadId]
+                val effectiveUnread = if (pendingRead != null) !pendingRead else updates.any { !it.isRead }
+                val effectiveFlagged = pendingFlag ?: updates.any { it.isFlagged }
+                dao.updateThreadFlags(threadId, isUnread = effectiveUnread, isFlagged = effectiveFlagged)
+                updates.forEach { u ->
+                    val effectiveMsgRead = pendingRead ?: u.isRead
+                    dao.updateMessageReadAndUid(u.messageId, effectiveMsgRead, u.imapUid)
+                }
+                if (!effectiveUnread) {
+                    notificationManager.cancelThreadNotification(threadId)
+                }
             }
         }
 
         val routedThreads = result.threads.map { incoming ->
-            routeIncomingThread(incoming, settings.senderScreenerEnabled, settings.autoBundleNewsletters)
+            routeIncomingThread(
+                incoming = incoming,
+                screenerEnabled = settings.senderScreenerEnabled,
+                autoBundleNewsletters = settings.autoBundleNewsletters,
+                pendingReadByThread = pendingReadByThread,
+                pendingFlagByThread = pendingFlagByThread,
+                pendingFolderByThread = pendingFolderByThread
+            )
+        }
+
+        val effectiveMessages = result.messages.map { msg ->
+            val pendingRead = pendingReadByThread[msg.threadId]
+            if (pendingRead != null && msg.isRead != pendingRead) msg.copy(isRead = pendingRead) else msg
         }
 
         if (routedThreads.isNotEmpty()) dao.upsertThreads(routedThreads)
-        if (result.messages.isNotEmpty()) dao.upsertMessages(result.messages)
+        if (effectiveMessages.isNotEmpty()) dao.upsertMessages(effectiveMessages)
+
+        // Keep thread message counts accurate when new messages join an existing thread,
+        // and dismiss notifications for any thread now marked read.
+        for (thread in routedThreads) {
+            val actualCount = dao.getMessageCountForThread(thread.id)
+            if (actualCount > 0 && actualCount != thread.messageCount) {
+                dao.setThreadMessageCount(thread.id, actualCount)
+            }
+            if (!thread.isUnread) {
+                notificationManager.cancelThreadNotification(thread.id)
+            }
+        }
         dao.updateLastSync(account.id, System.currentTimeMillis())
 
-        val brandNewIncoming = result.messages.filter { msg ->
-            msg.id !in existingIds && !msg.isFromMe && !msg.isRead
+        val brandNewIncoming = effectiveMessages.filter { msg ->
+            msg.id !in existingIds &&
+                msg.id !in notifiedIds &&
+                !msg.isFromMe &&
+                !msg.isRead &&
+                pendingReadByThread[msg.threadId] != true
         }
 
-        if (notifyNewMail && settings.pushNotificationsEnabled && account.notificationsEnabled) {
+        if (notifyNewMail && settings.pushNotificationsEnabled && account.notificationsEnabled && brandNewIncoming.isNotEmpty()) {
+            val now = System.currentTimeMillis()
+            val newlyNotified = mutableListOf<NotifiedMessage>()
             for (msg in brandNewIncoming.take(5)) {
-                val thread = routedThreads.firstOrNull { it.id == msg.threadId } ?: continue
+                val thread = routedThreads.firstOrNull { it.id == msg.threadId }
+                    ?: dao.getThreadById(msg.threadId)
+                    ?: continue
+                if (!thread.isUnread) continue
                 if (thread.folder == MailFolder.TRASH || thread.folder == MailFolder.SCREENER) continue
                 notificationManager.showIncomingEmailNotification(
                     account = account,
@@ -242,9 +317,18 @@ class MailRepository(
                     message = msg,
                     settings = settings
                 )
+                newlyNotified += NotifiedMessage(messageId = msg.id, notifiedAtEpochMs = now)
             }
+            if (newlyNotified.isNotEmpty()) {
+                dao.upsertNotifiedMessages(newlyNotified)
+                dao.pruneOldNotifiedMessages(now - NOTIFIED_RETENTION_MS)
+            }
+        } else if (brandNewIncoming.isNotEmpty()) {
+            // Even on silent refreshes, record seen messages so later background syncs never re-notify them
+            val now = System.currentTimeMillis()
+            dao.upsertNotifiedMessages(brandNewIncoming.map { NotifiedMessage(it.id, now) })
         }
-        return SyncSummary(brandNewIncoming.size)
+        SyncSummary(brandNewIncoming.size)
     }
 
     /**
@@ -332,14 +416,39 @@ class MailRepository(
     private suspend fun routeIncomingThread(
         incoming: EmailThread,
         screenerEnabled: Boolean,
-        autoBundleNewsletters: Boolean
+        autoBundleNewsletters: Boolean,
+        pendingReadByThread: Map<String, Boolean> = emptyMap(),
+        pendingFlagByThread: Map<String, Boolean> = emptyMap(),
+        pendingFolderByThread: Map<String, MailFolder> = emptyMap()
     ): EmailThread {
-        // Preserve local Snoozed / Archived / Trashed state if we already know this thread
         val existing = dao.getThreadById(incoming.id)
+        val pendingRead = pendingReadByThread[incoming.id]
+        val pendingFlag = pendingFlagByThread[incoming.id]
+        val pendingFolder = pendingFolderByThread[incoming.id]
+
+        val effectiveUnread = if (pendingRead != null) !pendingRead else incoming.isUnread
+        val effectiveFlagged = pendingFlag ?: (incoming.isFlagged || existing?.isFlagged == true)
+        val effectiveTimestamp = maxOf(incoming.latestTimestamp, existing?.latestTimestamp ?: 0L)
+        val effectiveCount = maxOf(incoming.messageCount, existing?.messageCount ?: 1)
+
+        // Preserve pending or local Snoozed / Archived / Trashed state if we already know this thread
+        if (pendingFolder != null) {
+            return incoming.copy(
+                folder = pendingFolder,
+                isUnread = effectiveUnread,
+                isFlagged = effectiveFlagged,
+                latestTimestamp = effectiveTimestamp,
+                messageCount = effectiveCount
+            )
+        }
         if (existing != null && existing.folder != MailFolder.INBOX) {
             return incoming.copy(
                 folder = existing.folder,
-                snoozedUntilEpochMs = existing.snoozedUntilEpochMs
+                snoozedUntilEpochMs = existing.snoozedUntilEpochMs,
+                isUnread = effectiveUnread,
+                isFlagged = effectiveFlagged,
+                latestTimestamp = effectiveTimestamp,
+                messageCount = effectiveCount
             )
         }
 
@@ -365,7 +474,13 @@ class MailRepository(
             else -> MailFolder.INBOX
         }
 
-        return incoming.copy(folder = targetFolder)
+        return incoming.copy(
+            folder = targetFolder,
+            isUnread = effectiveUnread,
+            isFlagged = effectiveFlagged,
+            latestTimestamp = effectiveTimestamp,
+            messageCount = effectiveCount
+        )
     }
 
     suspend fun decideScreenedSender(
@@ -628,6 +743,18 @@ class MailRepository(
         return Result.success(newThread)
     }
 
+    suspend fun markThreadReadIfUnread(
+        threadId: String,
+        remoteSyncScope: kotlinx.coroutines.CoroutineScope? = null
+    ) {
+        val thread = dao.getThreadById(threadId) ?: return
+        if (thread.isUnread) {
+            markThreadRead(threadId, isRead = true, remoteSyncScope = remoteSyncScope)
+        } else {
+            notificationManager.cancelThreadNotification(threadId)
+        }
+    }
+
     suspend fun markThreadRead(
         threadId: String,
         isRead: Boolean,
@@ -640,20 +767,18 @@ class MailRepository(
 
         val thread = dao.getThreadById(threadId) ?: return
         val account = dao.getAccountById(thread.accountId) ?: return
-        val syncBlock: suspend () -> Unit = {
-            runCatching {
-                when (account.providerType) {
-                    ProviderType.GMAIL_OAUTH -> gmailApiClient.setRead(account, thread, isRead)
-                    ProviderType.IMAP_SMTP -> imapSmtpClient.setRead(account, thread, isRead)
-                    ProviderType.DEMO -> Unit
-                }
-            }
-        }
-        if (remoteSyncScope != null) {
-            remoteSyncScope.launch { syncBlock() }
-        } else {
-            syncBlock()
-        }
+        if (account.providerType == ProviderType.DEMO) return
+
+        dao.upsertPendingSyncAction(
+            PendingSyncAction(
+                id = "${threadId}_${PendingSyncActionType.SET_READ.name}",
+                accountId = account.id,
+                threadId = threadId,
+                actionType = PendingSyncActionType.SET_READ,
+                boolValue = isRead
+            )
+        )
+        dispatchPendingFlush(account, remoteSyncScope)
     }
 
     suspend fun toggleFlag(
@@ -666,20 +791,18 @@ class MailRepository(
         onInboxChanged()
 
         val account = dao.getAccountById(thread.accountId) ?: return newFlagged
-        val syncBlock: suspend () -> Unit = {
-            runCatching {
-                when (account.providerType) {
-                    ProviderType.GMAIL_OAUTH -> gmailApiClient.setFlagged(account, thread, newFlagged)
-                    ProviderType.IMAP_SMTP -> imapSmtpClient.setFlagged(account, thread, newFlagged)
-                    ProviderType.DEMO -> Unit
-                }
-            }
-        }
-        if (remoteSyncScope != null) {
-            remoteSyncScope.launch { syncBlock() }
-        } else {
-            syncBlock()
-        }
+        if (account.providerType == ProviderType.DEMO) return newFlagged
+
+        dao.upsertPendingSyncAction(
+            PendingSyncAction(
+                id = "${threadId}_${PendingSyncActionType.SET_FLAGGED.name}",
+                accountId = account.id,
+                threadId = threadId,
+                actionType = PendingSyncActionType.SET_FLAGGED,
+                boolValue = newFlagged
+            )
+        )
+        dispatchPendingFlush(account, remoteSyncScope)
         return newFlagged
     }
 
@@ -696,27 +819,81 @@ class MailRepository(
         onInboxChanged()
 
         val account = dao.getAccountById(thread.accountId) ?: return
-        val syncBlock: suspend () -> Unit = {
+        if (account.providerType == ProviderType.DEMO) return
+
+        dao.deletePendingFolderActionsForThread(threadId)
+        val actionType = when (folder) {
+            MailFolder.TRASH -> PendingSyncActionType.MOVE_TRASH
+            MailFolder.ARCHIVE -> PendingSyncActionType.ARCHIVE
+            else -> null
+        } ?: return
+
+        dao.upsertPendingSyncAction(
+            PendingSyncAction(
+                id = "${threadId}_${actionType.name}",
+                accountId = account.id,
+                threadId = threadId,
+                actionType = actionType
+            )
+        )
+        dispatchPendingFlush(account, remoteSyncScope)
+    }
+
+    private suspend fun dispatchPendingFlush(
+        account: EmailAccount,
+        remoteSyncScope: kotlinx.coroutines.CoroutineScope?
+    ) {
+        val flushBlock: suspend () -> Unit = {
             runCatching {
-                if (folder == MailFolder.TRASH) {
-                    when (account.providerType) {
-                        ProviderType.GMAIL_OAUTH -> gmailApiClient.moveToTrash(account, thread)
-                        ProviderType.IMAP_SMTP -> imapSmtpClient.moveToTrash(account, thread)
-                        ProviderType.DEMO -> Unit
-                    }
-                } else if (folder == MailFolder.ARCHIVE) {
-                    when (account.providerType) {
-                        ProviderType.GMAIL_OAUTH -> gmailApiClient.archiveThread(account, thread)
-                        ProviderType.IMAP_SMTP -> imapSmtpClient.archiveThread(account, thread)
-                        ProviderType.DEMO -> Unit
-                    }
+                mutexFor(account.id).withLock {
+                    flushPendingActionsLocked(account)
                 }
             }
         }
         if (remoteSyncScope != null) {
-            remoteSyncScope.launch { syncBlock() }
+            remoteSyncScope.launch { flushBlock() }
         } else {
-            syncBlock()
+            flushBlock()
+        }
+    }
+
+    /**
+     * Pushes all queued local mutations for [account] to the remote provider in chronological order.
+     * Caller MUST hold [mutexFor](account.id).
+     */
+    private suspend fun flushPendingActionsLocked(account: EmailAccount) {
+        val client = when (account.providerType) {
+            ProviderType.GMAIL_OAUTH -> gmailApiClient
+            ProviderType.IMAP_SMTP -> imapSmtpClient
+            ProviderType.DEMO -> return
+        }
+        val pending = dao.getPendingSyncActionsForAccount(account.id)
+        if (pending.isEmpty()) return
+
+        val now = System.currentTimeMillis()
+        for (action in pending) {
+            val thread = dao.getThreadById(action.threadId)
+            if (thread == null || (now - action.createdAtEpochMs) > PENDING_ACTION_MAX_AGE_MS) {
+                dao.deletePendingSyncAction(action.id)
+                continue
+            }
+            val messages = dao.getMessagesForThread(action.threadId)
+            val result = runCatching {
+                when (action.actionType) {
+                    PendingSyncActionType.SET_READ ->
+                        client.setRead(account, thread, action.boolValue, messages)
+                    PendingSyncActionType.SET_FLAGGED ->
+                        client.setFlagged(account, thread, action.boolValue, messages)
+                    PendingSyncActionType.MOVE_TRASH ->
+                        client.moveToTrash(account, thread, messages)
+                    PendingSyncActionType.ARCHIVE ->
+                        client.archiveThread(account, thread, messages)
+                }
+            }.getOrElse { Result.failure(it) }
+
+            if (result.isSuccess) {
+                dao.deletePendingSyncAction(action.id)
+            }
         }
     }
 
@@ -744,6 +921,9 @@ class MailRepository(
     }
 
     companion object {
+        private const val NOTIFIED_RETENTION_MS = 30L * 24 * 60 * 60 * 1000L
+        private const val PENDING_ACTION_MAX_AGE_MS = 14L * 24 * 60 * 60 * 1000L
+
         fun appendSignature(body: String, signature: String): String {
             val cleanBody = body.trimEnd()
             val cleanSig = signature.trim()

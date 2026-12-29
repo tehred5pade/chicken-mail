@@ -95,10 +95,12 @@ class ImapSmtpClient(
             val hasMore = start > 1
             val fetched = inbox.getMessages(start, end)
 
-            // Single IMAP round-trip for envelopes, flags, and key headers (no BODYSTRUCTURE overhead yet)
+            // Single IMAP round-trip for envelopes, flags, UIDs, and key headers (no BODYSTRUCTURE overhead yet)
+            val uidFolder = inbox as? javax.mail.UIDFolder
             val headerFp = javax.mail.FetchProfile().apply {
                 add(javax.mail.FetchProfile.Item.ENVELOPE)
                 add(javax.mail.FetchProfile.Item.FLAGS)
+                add(javax.mail.UIDFolder.FetchProfileItem.UID)
                 add("Message-ID")
                 add("List-Unsubscribe")
                 add("List-Unsubscribe-Post")
@@ -115,18 +117,19 @@ class ImapSmtpClient(
                 val threadId = "${account.id}_${normalizedKey.hashCode().toUInt()}"
                 val isRead = msg.flags.contains(Flags.Flag.SEEN)
                 val isStarred = msg.flags.contains(Flags.Flag.FLAGGED)
-                val timestamp = msg.sentDate?.time ?: msg.receivedDate?.time ?: System.currentTimeMillis()
-                val remoteId = msg.getHeader("Message-ID")?.firstOrNull()?.takeIf { it.isNotBlank() }
-                    ?: "${msg.messageNumber}_$timestamp"
+                val uid = runCatching { uidFolder?.getUID(msg) ?: 0L }.getOrDefault(0L)
+                val timestamp = msg.sentDate?.time ?: msg.receivedDate?.time ?: 0L
+                val remoteId = extractStableRemoteId(msg, uid, timestamp)
                 val messageId = "${account.id}_${remoteId.hashCode().toUInt()}"
 
                 if (messageId in skipMessageIds) {
-                    // Already synced locally — skip slow MIME body download and only refresh flags!
+                    // Already synced locally — skip slow MIME body download and only refresh flags + UID!
                     flagUpdates += MessageFlagUpdate(
                         threadId = threadId,
                         messageId = messageId,
                         isRead = isRead,
-                        isFlagged = isStarred
+                        isFlagged = isStarred,
+                        imapUid = uid
                     )
                 } else {
                     missingMessageNumbers += msg.messageNumber
@@ -216,6 +219,7 @@ class ImapSmtpClient(
                         add(javax.mail.FetchProfile.Item.ENVELOPE)
                         add(javax.mail.FetchProfile.Item.FLAGS)
                         add(javax.mail.FetchProfile.Item.CONTENT_INFO)
+                        add(javax.mail.UIDFolder.FetchProfileItem.UID)
                         add("Message-ID")
                         add("List-Unsubscribe")
                         add("List-Unsubscribe-Post")
@@ -303,10 +307,10 @@ class ImapSmtpClient(
 
         val isRead = msg.flags.contains(Flags.Flag.SEEN)
         val isStarred = msg.flags.contains(Flags.Flag.FLAGGED)
-        val timestamp = msg.sentDate?.time ?: msg.receivedDate?.time ?: System.currentTimeMillis()
-        val remoteId = msg.getHeader("Message-ID")?.firstOrNull()?.takeIf { it.isNotBlank() }
-            ?: (msg as? MimeMessage)?.messageID
-            ?: "${msg.messageNumber}_$timestamp"
+        val uid = runCatching { (msg.folder as? javax.mail.UIDFolder)?.getUID(msg) ?: 0L }.getOrDefault(0L)
+        val rawTimestamp = msg.sentDate?.time ?: msg.receivedDate?.time
+        val timestamp = rawTimestamp ?: System.currentTimeMillis()
+        val remoteId = extractStableRemoteId(msg, uid, rawTimestamp ?: 0L)
         val isFromMe = senderEmail.equals(account.emailAddress, ignoreCase = true)
 
         val emailMessage = EmailMessage(
@@ -328,7 +332,8 @@ class ImapSmtpClient(
             remoteImageUrls = allImages.joinToString("\n"),
             trackersBlockedCount = trackersBlocked,
             isPgpEncrypted = pgp.isEncrypted,
-            isPgpSigned = pgp.isSigned
+            isPgpSigned = pgp.isSigned,
+            imapUid = uid
         )
         return ParsedImapMessage(
             message = emailMessage,
@@ -455,23 +460,43 @@ class ImapSmtpClient(
         }
     }
 
-    override suspend fun setRead(account: EmailAccount, thread: EmailThread, isRead: Boolean): Result<Unit> =
-        updateImapFlag(account, thread, Flags.Flag.SEEN, isRead)
+    override suspend fun setRead(
+        account: EmailAccount,
+        thread: EmailThread,
+        isRead: Boolean,
+        threadMessages: List<EmailMessage>
+    ): Result<Unit> =
+        updateImapFlag(account, thread, threadMessages, Flags.Flag.SEEN, isRead)
 
-    override suspend fun setFlagged(account: EmailAccount, thread: EmailThread, isFlagged: Boolean): Result<Unit> =
-        updateImapFlag(account, thread, Flags.Flag.FLAGGED, isFlagged)
+    override suspend fun setFlagged(
+        account: EmailAccount,
+        thread: EmailThread,
+        isFlagged: Boolean,
+        threadMessages: List<EmailMessage>
+    ): Result<Unit> =
+        updateImapFlag(account, thread, threadMessages, Flags.Flag.FLAGGED, isFlagged)
 
-    override suspend fun moveToTrash(account: EmailAccount, thread: EmailThread): Result<Unit> =
+    override suspend fun moveToTrash(
+        account: EmailAccount,
+        thread: EmailThread,
+        threadMessages: List<EmailMessage>
+    ): Result<Unit> =
         moveOrRemoveFromInbox(
             account = account,
             thread = thread,
+            threadMessages = threadMessages,
             candidateTargetFolders = listOf("[Gmail]/Trash", "Trash", "Deleted Items", "Deleted Messages", "INBOX.Trash")
         )
 
-    override suspend fun archiveThread(account: EmailAccount, thread: EmailThread): Result<Unit> =
+    override suspend fun archiveThread(
+        account: EmailAccount,
+        thread: EmailThread,
+        threadMessages: List<EmailMessage>
+    ): Result<Unit> =
         moveOrRemoveFromInbox(
             account = account,
             thread = thread,
+            threadMessages = threadMessages,
             // On Gmail IMAP, deleting from INBOX automatically archives into [Gmail]/All Mail
             candidateTargetFolders = if (account.imapHost.contains("gmail.com", ignoreCase = true)) {
                 emptyList()
@@ -514,6 +539,7 @@ class ImapSmtpClient(
     private suspend fun moveOrRemoveFromInbox(
         account: EmailAccount,
         thread: EmailThread,
+        threadMessages: List<EmailMessage>,
         candidateTargetFolders: List<String>
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val password = credentialStore.getPassword(account.id) ?: return@withContext Result.success(Unit)
@@ -527,7 +553,7 @@ class ImapSmtpClient(
                 store.connect(account.imapHost, account.imapPort, account.emailAddress, password)
                 val inbox = store.getFolder("INBOX")
                 inbox.open(Folder.READ_WRITE)
-                val matched = findMatchingMessages(inbox, thread)
+                val matched = findMatchingMessages(inbox, thread, threadMessages)
                 if (matched.isNotEmpty()) {
                     val targetFolder = candidateTargetFolders.firstNotNullOfOrNull { name ->
                         runCatching {
@@ -550,6 +576,7 @@ class ImapSmtpClient(
     private suspend fun updateImapFlag(
         account: EmailAccount,
         thread: EmailThread,
+        threadMessages: List<EmailMessage>,
         flag: Flags.Flag,
         value: Boolean
     ): Result<Unit> = withContext(Dispatchers.IO) {
@@ -564,7 +591,7 @@ class ImapSmtpClient(
                 store.connect(account.imapHost, account.imapPort, account.emailAddress, password)
                 val inbox = store.getFolder("INBOX")
                 inbox.open(Folder.READ_WRITE)
-                val matched = findMatchingMessages(inbox, thread)
+                val matched = findMatchingMessages(inbox, thread, threadMessages)
                 if (matched.isNotEmpty()) {
                     inbox.setFlags(matched, Flags(flag), value)
                 }
@@ -576,31 +603,96 @@ class ImapSmtpClient(
     }
 
     /**
-     * Finds server messages matching [thread] across the full INBOX using IMAP SEARCH
-     * (Message-ID header first, then Subject search), with a fast recent-envelope fallback.
+     * Finds ALL server messages belonging to [thread] in INBOX:
+     * 1. Direct O(1) IMAP UID lookup for every message with a cached [EmailMessage.imapUid].
+     * 2. IMAP HEADER Message-ID search across every message in [threadMessages] (plus [EmailThread.remoteThreadId]),
+     *    trying both bracketed (`<id>`) and unbracketed (`id`) forms.
+     * 3. ASCII-safe Subject search + newest-200 envelope fallback for legacy/non-ASCII threads.
      */
-    private fun findMatchingMessages(inbox: Folder, thread: EmailThread): Array<Message> {
-        val targetKey = normalizeSubjectKey(thread.subject)
-        if (thread.remoteThreadId.isNotBlank() && thread.remoteThreadId.contains("@")) {
-            val byId = runCatching {
-                inbox.search(javax.mail.search.HeaderTerm("Message-ID", thread.remoteThreadId))
-            }.getOrNull()
-            if (!byId.isNullOrEmpty()) return byId
+    private fun findMatchingMessages(
+        inbox: Folder,
+        thread: EmailThread,
+        threadMessages: List<EmailMessage>
+    ): Array<Message> {
+        val matchedBySeq = linkedMapOf<Int, Message>()
+        fun collect(msgs: Array<Message>?) {
+            msgs?.forEach { m ->
+                if (!m.isExpunged && m.messageNumber > 0) {
+                    matchedBySeq[m.messageNumber] = m
+                }
+            }
         }
+
+        // 1. Direct IMAP UID lookup (O(1), immune to subject encoding / missing Message-ID / shifted seq numbers)
+        val uids = threadMessages.map { it.imapUid }.filter { it > 0L }.distinct()
+        val uidFolder = inbox as? javax.mail.UIDFolder
+        if (uidFolder != null && uids.isNotEmpty()) {
+            val byUid = runCatching { uidFolder.getMessagesByUID(uids.toLongArray()) }
+                .getOrNull()
+                ?.filterNotNull()
+                ?.toTypedArray()
+            collect(byUid)
+        }
+
+        // 2. If any message in the thread lacked a UID (or UID lookup missed), search ALL remoteMessageIds
+        val allRemoteIds = (threadMessages.map { it.remoteMessageId } + thread.remoteThreadId)
+            .map { it.trim() }
+            .filter { it.isNotBlank() && it.contains("@") }
+            .distinct()
+
+        val expectedCount = maxOf(threadMessages.size, 1)
+        if (matchedBySeq.size < expectedCount && allRemoteIds.isNotEmpty()) {
+            for (rawId in allRemoteIds) {
+                val stripped = normalizeMessageId(rawId)
+                val candidates = linkedSetOf(rawId, stripped, "<$stripped>")
+                for (candidate in candidates) {
+                    val found = runCatching {
+                        inbox.search(javax.mail.search.HeaderTerm("Message-ID", candidate))
+                    }.getOrNull()
+                    if (!found.isNullOrEmpty()) {
+                        collect(found)
+                        break
+                    }
+                }
+            }
+        }
+
+        if (matchedBySeq.isNotEmpty()) return matchedBySeq.values.toTypedArray()
+
+        // 3. Fallback: ASCII-safe SubjectTerm search, then newest-200 envelope scan
+        val targetKey = normalizeSubjectKey(thread.subject)
         val cleanSubject = thread.subject.trim()
-        if (cleanSubject.isNotBlank() && cleanSubject != "(No subject)") {
+        val isAsciiSubject = cleanSubject.all { it.code in 0x20..0x7E }
+        if (cleanSubject.isNotBlank() && cleanSubject != "(No subject)" && isAsciiSubject) {
             val bySubj = runCatching {
                 inbox.search(javax.mail.search.SubjectTerm(cleanSubject))
             }.getOrNull()?.filter { normalizeSubjectKey(it.subject.orEmpty()) == targetKey }
-            if (!bySubj.isNullOrEmpty()) return bySubj.toTypedArray()
+            if (!bySubj.isNullOrEmpty()) {
+                collect(bySubj.toTypedArray())
+                return matchedBySeq.values.toTypedArray()
+            }
         }
+
         val total = inbox.messageCount
         if (total == 0) return emptyArray()
-        val start = (total - 80 + 1).coerceAtLeast(1)
+        val start = (total - 200 + 1).coerceAtLeast(1)
         val recent = inbox.getMessages(start, total)
-        val fp = javax.mail.FetchProfile().apply { add(javax.mail.FetchProfile.Item.ENVELOPE) }
+        val fp = javax.mail.FetchProfile().apply {
+            add(javax.mail.FetchProfile.Item.ENVELOPE)
+            add("Message-ID")
+        }
         inbox.fetch(recent, fp)
-        return recent.filter { normalizeSubjectKey(it.subject.orEmpty()) == targetKey }.toTypedArray()
+
+        val normalizedTargets = allRemoteIds.map { normalizeMessageId(it) }.toSet()
+        val scanned = recent.filter { msg ->
+            val msgId = runCatching {
+                msg.getHeader("Message-ID")?.firstOrNull() ?: (msg as? MimeMessage)?.messageID
+            }.getOrNull()?.let { normalizeMessageId(it) }
+            (msgId != null && msgId in normalizedTargets) ||
+                normalizeSubjectKey(msg.subject.orEmpty()) == targetKey
+        }
+        collect(scanned.toTypedArray())
+        return matchedBySeq.values.toTypedArray()
     }
 
     private fun buildImapProps(host: String, port: Int, useSsl: Boolean): Properties = Properties().apply {
@@ -719,6 +811,29 @@ class ImapSmtpClient(
                 .replace(Regex("""^((re|fwd|fw)\s*:\s*)+""", RegexOption.IGNORE_CASE), "")
                 .lowercase()
                 .ifBlank { "no_subject" }
+
+        fun normalizeMessageId(raw: String): String =
+            raw.trim().removePrefix("<").removeSuffix(">").trim()
+
+        fun resolveStableRemoteId(
+            headerMessageId: String?,
+            mimeMessageId: String?,
+            uid: Long,
+            messageNumber: Int,
+            timestamp: Long
+        ): String {
+            val fromHeader = headerMessageId?.trim()?.takeIf { it.isNotBlank() }
+            if (fromHeader != null) return fromHeader
+            val fromMime = mimeMessageId?.trim()?.takeIf { it.isNotBlank() }
+            if (fromMime != null) return fromMime
+            return if (uid > 0L) "uid_$uid" else "${messageNumber}_$timestamp"
+        }
+
+        private fun extractStableRemoteId(msg: Message, uid: Long, timestamp: Long): String {
+            val headerId = runCatching { msg.getHeader("Message-ID")?.firstOrNull() }.getOrNull()
+            val mimeId = runCatching { (msg as? MimeMessage)?.messageID }.getOrNull()
+            return resolveStableRemoteId(headerId, mimeId, uid, msg.messageNumber, timestamp)
+        }
 
         /**
          * Google, Yahoo, iCloud, and Fastmail display 16-char App Passwords with spaces

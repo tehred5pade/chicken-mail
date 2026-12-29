@@ -6,10 +6,13 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
+import androidx.room.Upsert
 import com.chicken.mail.data.model.EmailAccount
 import com.chicken.mail.data.model.EmailMessage
 import com.chicken.mail.data.model.EmailThread
 import com.chicken.mail.data.model.MailFolder
+import com.chicken.mail.data.model.NotifiedMessage
+import com.chicken.mail.data.model.PendingSyncAction
 import com.chicken.mail.data.model.ScheduledMessage
 import com.chicken.mail.data.model.ScheduledSendStatus
 import com.chicken.mail.data.model.ScreenedSender
@@ -52,7 +55,7 @@ interface EmailDao {
     @Query("SELECT COUNT(*) FROM email_accounts")
     suspend fun getAccountCount(): Int
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertAccount(account: EmailAccount)
 
     @Update
@@ -174,10 +177,10 @@ interface EmailDao {
     @Query("SELECT COUNT(*) FROM email_messages WHERE accountId = :accountId")
     suspend fun getLoadedMessageCountForAccount(accountId: String): Int
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertThread(thread: EmailThread)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertThreads(threads: List<EmailThread>)
 
     @Query("UPDATE email_threads SET isUnread = :isUnread WHERE id = :threadId")
@@ -188,6 +191,9 @@ interface EmailDao {
 
     @Query("UPDATE email_threads SET isUnread = :isUnread, isFlagged = :isFlagged WHERE id = :threadId")
     suspend fun updateThreadFlags(threadId: String, isUnread: Boolean, isFlagged: Boolean)
+
+    @Query("UPDATE email_threads SET messageCount = :messageCount WHERE id = :threadId")
+    suspend fun setThreadMessageCount(threadId: String, messageCount: Int)
 
     @Query("UPDATE email_threads SET folder = :folder, snoozedUntilEpochMs = 0 WHERE id = :threadId")
     suspend fun setThreadFolder(threadId: String, folder: MailFolder)
@@ -217,16 +223,19 @@ interface EmailDao {
     @Query("SELECT * FROM email_messages WHERE threadId = :threadId ORDER BY timestamp ASC")
     suspend fun getMessagesForThread(threadId: String): List<EmailMessage>
 
+    @Query("SELECT COUNT(*) FROM email_messages WHERE threadId = :threadId")
+    suspend fun getMessageCountForThread(threadId: String): Int
+
     @Query("SELECT id FROM email_messages WHERE accountId = :accountId")
     suspend fun getExistingMessageIds(accountId: String): List<String>
 
-    @Query("SELECT id FROM email_messages WHERE accountId = :accountId AND (bodyHtml != '' OR bodyPlain != '')")
+    @Query("SELECT id FROM email_messages WHERE accountId = :accountId AND (bodyHtml != '' OR bodyPlain != '' OR remoteImageUrls != '' OR attachmentNames != '')")
     suspend fun getCachedMessageIds(accountId: String): List<String>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertMessage(message: EmailMessage)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertMessages(messages: List<EmailMessage>)
 
     @Query("UPDATE email_messages SET isRead = :isRead WHERE threadId = :threadId")
@@ -234,6 +243,9 @@ interface EmailDao {
 
     @Query("UPDATE email_messages SET isRead = :isRead WHERE id = :messageId")
     suspend fun setSingleMessageRead(messageId: String, isRead: Boolean)
+
+    @Query("UPDATE email_messages SET isRead = :isRead, imapUid = CASE WHEN :imapUid > 0 THEN :imapUid ELSE imapUid END WHERE id = :messageId")
+    suspend fun updateMessageReadAndUid(messageId: String, isRead: Boolean, imapUid: Long)
 
     // --- Sender Screener ---
     @Query("SELECT * FROM screened_senders ORDER BY updatedAtEpochMs DESC")
@@ -260,4 +272,30 @@ interface EmailDao {
 
     @Query("UPDATE scheduled_messages SET status = :status WHERE id = :id")
     suspend fun updateScheduledMessageStatus(id: String, status: ScheduledSendStatus)
+
+    // --- Pending Outbound Server Sync Actions ---
+    @Upsert
+    suspend fun upsertPendingSyncAction(action: PendingSyncAction)
+
+    @Query("SELECT * FROM pending_sync_actions WHERE accountId = :accountId ORDER BY createdAtEpochMs ASC")
+    suspend fun getPendingSyncActionsForAccount(accountId: String): List<PendingSyncAction>
+
+    @Query("DELETE FROM pending_sync_actions WHERE id = :id")
+    suspend fun deletePendingSyncAction(id: String)
+
+    @Query("DELETE FROM pending_sync_actions WHERE threadId = :threadId AND actionType IN ('MOVE_TRASH', 'ARCHIVE')")
+    suspend fun deletePendingFolderActionsForThread(threadId: String)
+
+    @Query("DELETE FROM pending_sync_actions WHERE accountId = :accountId")
+    suspend fun deletePendingSyncActionsForAccount(accountId: String)
+
+    // --- Notification Deduplication ---
+    @Query("SELECT messageId FROM notified_messages")
+    suspend fun getNotifiedMessageIds(): List<String>
+
+    @Upsert
+    suspend fun upsertNotifiedMessages(items: List<NotifiedMessage>)
+
+    @Query("DELETE FROM notified_messages WHERE notifiedAtEpochMs < :cutoffEpochMs")
+    suspend fun pruneOldNotifiedMessages(cutoffEpochMs: Long)
 }
