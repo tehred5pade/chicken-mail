@@ -68,6 +68,7 @@ fun SenderAvatar(
     name: String,
     size: Dp = 42.dp,
     accountDotColor: Color? = null,
+    dotBorderColor: Color = MaterialTheme.colorScheme.surface,
     modifier: Modifier = Modifier
 ) {
     val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
@@ -95,7 +96,7 @@ fun SenderAvatar(
                     .align(Alignment.BottomEnd)
                     .clip(CircleShape)
                     .background(accountDotColor)
-                    .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                    .border(2.dp, dotBorderColor, CircleShape)
             )
         }
     }

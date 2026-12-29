@@ -52,10 +52,25 @@ private class ChickenWidgetFactory(
         } else {
             thread.primarySenderName
         }
+        val subjectText = if (thread.isUnread) {
+            SpannableString(thread.subject).apply {
+                setSpan(StyleSpan(Typeface.BOLD), 0, length, 0)
+            }
+        } else {
+            thread.subject
+        }
 
+        views.setInt(
+            R.id.widget_item_root,
+            "setBackgroundColor",
+            if (thread.isUnread) 0x331A73E8 else 0x00000000
+        )
         views.setTextViewText(R.id.widget_item_sender, senderText)
+        views.setTextColor(R.id.widget_item_sender, if (thread.isUnread) 0xFFFFFFFF.toInt() else 0xFFDADCE0.toInt())
         views.setTextViewText(R.id.widget_item_time, formatRelativeTimestamp(thread.latestTimestamp))
-        views.setTextViewText(R.id.widget_item_subject, thread.subject)
+        views.setTextColor(R.id.widget_item_time, if (thread.isUnread) 0xFFA8C7FA.toInt() else 0xFF9AA0A6.toInt())
+        views.setTextViewText(R.id.widget_item_subject, subjectText)
+        views.setTextColor(R.id.widget_item_subject, if (thread.isUnread) 0xFFFFFFFF.toInt() else 0xFFC4C7C5.toInt())
         views.setTextViewText(R.id.widget_item_snippet, "${row.accountDisplayName} · ${thread.snippet}")
         views.setInt(R.id.widget_account_dot, "setBackgroundColor", row.accountColorHex.toInt())
 

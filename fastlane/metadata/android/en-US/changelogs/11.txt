@@ -1,0 +1,2 @@
+- Highlight unread emails in the inbox list with a Material 3 tinted surface, left accent bar, and crisper read/unread text contrast (works in Light, Dark, and AMOLED True Black modes).
+- Highlight unread emails in the home screen inbox widget.

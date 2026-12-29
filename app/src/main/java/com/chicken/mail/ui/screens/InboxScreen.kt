@@ -87,8 +87,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -678,14 +682,35 @@ private fun EmailListRow(
     val thread = item.thread
     val unread = thread.isUnread
     val weight = if (unread) FontWeight.Bold else FontWeight.Normal
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val unreadHighlightColor = MaterialTheme.colorScheme.primaryContainer
+        .copy(alpha = 0.42f)
+        .compositeOver(surfaceColor)
+    val rowBackground by animateColorAsState(
+        targetValue = if (unread) unreadHighlightColor else surfaceColor,
+        label = "unread_row_bg"
+    )
+    val accentColor = MaterialTheme.colorScheme.primary
 
     Surface(
-        color = MaterialTheme.colorScheme.surface,
+        color = rowBackground,
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    if (unread) {
+                        drawRect(
+                            color = accentColor,
+                            topLeft = Offset.Zero,
+                            size = Size(3.5.dp.toPx(), size.height)
+                        )
+                    }
+                }
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -699,7 +724,8 @@ private fun EmailListRow(
                     SenderAvatar(
                         name = thread.primarySenderName,
                         size = 38.dp,
-                        accountDotColor = Color(item.accountColorHex)
+                        accountDotColor = Color(item.accountColorHex),
+                        dotBorderColor = rowBackground
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
@@ -723,7 +749,11 @@ private fun EmailListRow(
                             text = thread.primarySenderName,
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = weight,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = if (unread) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f)
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
@@ -733,7 +763,8 @@ private fun EmailListRow(
                             Text(
                                 text = "${thread.messageCount}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (unread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         if (thread.hasPgpEncryption) {
@@ -769,7 +800,11 @@ private fun EmailListRow(
                         text = thread.subject,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = if (unread) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.80f)
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -777,7 +812,11 @@ private fun EmailListRow(
                     Text(
                         text = thread.snippet,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (unread) {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
