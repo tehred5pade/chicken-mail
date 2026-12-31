@@ -3,6 +3,7 @@ package com.chicken.mail
 import com.chicken.mail.data.local.SettingsRepository
 import com.chicken.mail.data.model.NotificationQuickAction
 import com.chicken.mail.data.model.RefreshInterval
+import com.chicken.mail.data.model.UiStyle
 import com.chicken.mail.data.remote.GoogleOAuthPkceClient
 import com.chicken.mail.data.remote.ImapSmtpClient
 import org.junit.Assert.assertEquals
@@ -37,6 +38,14 @@ class NotificationSettingsTest {
         assertEquals(RefreshInterval.INSTANT_PUSH, RefreshInterval.fromName("UNKNOWN"))
         assertEquals(RefreshInterval.EVERY_30_MIN, RefreshInterval.fromName("EVERY_30_MIN"))
         assertTrue(RefreshInterval.INSTANT_PUSH.isPush)
+    }
+
+    @Test
+    fun uiStyleDefaultsToIosMailAndParsesThunderbird() {
+        assertEquals(UiStyle.IOS_MAIL, UiStyle.fromName(null))
+        assertEquals(UiStyle.IOS_MAIL, UiStyle.fromName("UNKNOWN_STYLE"))
+        assertEquals(UiStyle.IOS_MAIL, UiStyle.fromName("IOS_MAIL"))
+        assertEquals(UiStyle.THUNDERBIRD, UiStyle.fromName("THUNDERBIRD"))
     }
 
     @Test

@@ -1,16 +1,26 @@
 package com.chicken.mail.ui.theme
 
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.chicken.mail.data.model.UiStyle
+
+/** Exposes the active UI style (iOS Mail vs. Thunderbird) to all screens & components. */
+val LocalUiStyle = staticCompositionLocalOf { UiStyle.IOS_MAIL }
 
 /** Authentic Apple iOS system colors for Light & Dark modes. */
 object AppleColors {
@@ -26,6 +36,17 @@ object AppleColors {
     val SystemPurpleDark = Color(0xFFBF5AF2)
     val SystemIndigo = Color(0xFF5856D6)
     val SystemTeal = Color(0xFF30B0C7)
+}
+
+/** Authentic Thunderbird for Android (Material 3) brand palette. */
+object ThunderbirdColors {
+    val BlueLight = Color(0xFF1373D9)
+    val BlueDark = Color(0xFF7CC4FF)
+    val DeepNavy = Color(0xFF1A2A40)
+    val StarAmber = Color(0xFFF5A623)
+    val ArchiveGreen = Color(0xFF2E7D32)
+    val TrashRedLight = Color(0xFFBA1A1A)
+    val TrashRedDark = Color(0xFFFFB4AB)
 }
 
 private val AppleLightColorScheme = lightColorScheme(
@@ -90,6 +111,70 @@ private val AppleDarkColorScheme = darkColorScheme(
     surfaceContainerHighest = Color(0xFF3A3A3C),
     outline = Color(0xFF48484A),
     outlineVariant = Color(0xFF38383A)
+)
+
+private val ThunderbirdLightColorScheme = lightColorScheme(
+    primary = ThunderbirdColors.BlueLight,
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFD4E7FF),
+    onPrimaryContainer = Color(0xFF001C3B),
+    secondary = Color(0xFF516075),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFD5E4FA),
+    onSecondaryContainer = Color(0xFF0E1D2F),
+    tertiary = Color(0xFF6B5778),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFF3DAFF),
+    onTertiaryContainer = Color(0xFF251431),
+    error = ThunderbirdColors.TrashRedLight,
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFFDAD6),
+    onErrorContainer = Color(0xFF410002),
+    background = Color(0xFFF8FAFE),
+    onBackground = Color(0xFF191C20),
+    surface = Color(0xFFF8FAFE),
+    onSurface = Color(0xFF191C20),
+    surfaceVariant = Color(0xFFE0E6F0),
+    onSurfaceVariant = Color(0xFF434852),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF1F4FA),
+    surfaceContainer = Color(0xFFEBF0F7),
+    surfaceContainerHigh = Color(0xFFE3E9F3),
+    surfaceContainerHighest = Color(0xFFDCE3EE),
+    outline = Color(0xFF747882),
+    outlineVariant = Color(0xFFC4C8D2)
+)
+
+private val ThunderbirdDarkColorScheme = darkColorScheme(
+    primary = ThunderbirdColors.BlueDark,
+    onPrimary = Color(0xFF00325A),
+    primaryContainer = Color(0xFF00497F),
+    onPrimaryContainer = Color(0xFFD4E7FF),
+    secondary = Color(0xFFB9C8DF),
+    onSecondary = Color(0xFF233245),
+    secondaryContainer = Color(0xFF39485C),
+    onSecondaryContainer = Color(0xFFD5E4FA),
+    tertiary = Color(0xFFD6BEE4),
+    onTertiary = Color(0xFF3B2948),
+    tertiaryContainer = Color(0xFF52405F),
+    onTertiaryContainer = Color(0xFFF3DAFF),
+    error = ThunderbirdColors.TrashRedDark,
+    onError = Color(0xFF690005),
+    errorContainer = Color(0xFF93000A),
+    onErrorContainer = Color(0xFFFFDAD6),
+    background = Color(0xFF11151B),
+    onBackground = Color(0xFFE2E5EC),
+    surface = Color(0xFF11151B),
+    onSurface = Color(0xFFE2E5EC),
+    surfaceVariant = Color(0xFF252C37),
+    onSurfaceVariant = Color(0xFFA8B0BD),
+    surfaceContainerLowest = Color(0xFF0B0F14),
+    surfaceContainerLow = Color(0xFF181D25),
+    surfaceContainer = Color(0xFF1E242E),
+    surfaceContainerHigh = Color(0xFF282F3B),
+    surfaceContainerHighest = Color(0xFF333B49),
+    outline = Color(0xFF7A8392),
+    outlineVariant = Color(0xFF3D4554)
 )
 
 private fun ColorScheme.toTrueAmoledBlack(): ColorScheme = copy(
@@ -171,15 +256,94 @@ private val AppleTypography = Typography(
     )
 )
 
+private val ThunderbirdTypography = Typography(
+    headlineLarge = TextStyle(
+        fontWeight = FontWeight.Medium,
+        fontSize = 28.sp,
+        lineHeight = 34.sp,
+        letterSpacing = 0.sp
+    ),
+    headlineSmall = TextStyle(
+        fontWeight = FontWeight.Medium,
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
+        letterSpacing = 0.sp
+    ),
+    titleLarge = TextStyle(
+        fontWeight = FontWeight.Medium,
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
+        letterSpacing = 0.sp
+    ),
+    titleMedium = TextStyle(
+        fontWeight = FontWeight.Medium,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+        letterSpacing = 0.1.sp
+    ),
+    titleSmall = TextStyle(
+        fontWeight = FontWeight.Medium,
+        fontSize = 14.5.sp,
+        lineHeight = 20.sp,
+        letterSpacing = 0.1.sp
+    ),
+    bodyLarge = TextStyle(
+        fontWeight = FontWeight.Normal,
+        fontSize = 15.5.sp,
+        lineHeight = 22.sp,
+        letterSpacing = 0.15.sp
+    ),
+    bodyMedium = TextStyle(
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        letterSpacing = 0.15.sp
+    ),
+    bodySmall = TextStyle(
+        fontWeight = FontWeight.Normal,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.2.sp
+    ),
+    labelLarge = TextStyle(
+        fontWeight = FontWeight.Medium,
+        fontSize = 14.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.1.sp
+    ),
+    labelMedium = TextStyle(
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.25.sp
+    ),
+    labelSmall = TextStyle(
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+        letterSpacing = 0.3.sp
+    )
+)
+
 @Composable
 fun ChickenTheme(
+    uiStyle: UiStyle = UiStyle.IOS_MAIL,
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = false,
     amoledBlack: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    // Always use Apple iOS Mail's crisp system palette for an authentic iOS look
-    val baseScheme = if (darkTheme) AppleDarkColorScheme else AppleLightColorScheme
+    val context = LocalContext.current
+    val baseScheme = when (uiStyle) {
+        UiStyle.IOS_MAIL -> if (darkTheme) AppleDarkColorScheme else AppleLightColorScheme
+        UiStyle.THUNDERBIRD -> {
+            if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            } else {
+                if (darkTheme) ThunderbirdDarkColorScheme else ThunderbirdLightColorScheme
+            }
+        }
+    }
 
     val colorScheme = if (darkTheme && amoledBlack) {
         baseScheme.toTrueAmoledBlack()
@@ -187,9 +351,16 @@ fun ChickenTheme(
         baseScheme
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = AppleTypography,
-        content = content
-    )
+    val typography = when (uiStyle) {
+        UiStyle.IOS_MAIL -> AppleTypography
+        UiStyle.THUNDERBIRD -> ThunderbirdTypography
+    }
+
+    CompositionLocalProvider(LocalUiStyle provides uiStyle) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = typography,
+            content = content
+        )
+    }
 }

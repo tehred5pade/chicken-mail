@@ -21,7 +21,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ScheduleSend
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -52,10 +54,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.chicken.mail.data.model.UiStyle
 import com.chicken.mail.data.privacy.OpenPgpHelper
 import com.chicken.mail.ui.components.AccountBadgePill
 import com.chicken.mail.ui.components.TimePresetDialog
 import com.chicken.mail.ui.components.UndoSendBanner
+import com.chicken.mail.ui.theme.LocalUiStyle
 import com.chicken.mail.ui.viewmodel.MailViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -66,6 +70,7 @@ fun ComposeScreen(
     onSentOpenThread: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val isThunderbird = LocalUiStyle.current == UiStyle.THUNDERBIRD
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
     val pendingUndo by viewModel.pendingUndoSend.collectAsStateWithLifecycle()
     val enabledAccounts = remember(accounts) { accounts.filter { it.enabled } }
@@ -89,22 +94,36 @@ fun ComposeScreen(
             Column {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface
+                        containerColor = if (isThunderbird) {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        }
                     ),
                     navigationIcon = {
-                        TextButton(onClick = onNavigateBack) {
-                            Text(
-                                text = "Cancel",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                        if (isThunderbird) {
+                            IconButton(onClick = onNavigateBack) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        } else {
+                            TextButton(onClick = onNavigateBack) {
+                                Text(
+                                    text = "Cancel",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                     },
                     title = {
                         Text(
-                            text = "New Message",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
+                            text = if (isThunderbird) "Compose" else "New Message",
+                            style = if (isThunderbird) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                            fontWeight = if (isThunderbird) FontWeight.Medium else FontWeight.SemiBold
                         )
                     },
                     actions = {
@@ -131,7 +150,11 @@ fun ComposeScreen(
                             Icon(
                                 Icons.Outlined.Lock,
                                 contentDescription = "Encrypt with OpenPGP",
-                                tint = if (bodyField.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (bodyField.isNotBlank()) {
+                                    if (isThunderbird) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -144,40 +167,67 @@ fun ComposeScreen(
                             Icon(
                                 Icons.AutoMirrored.Outlined.ScheduleSend,
                                 contentDescription = "Schedule send",
-                                tint = if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (canSend) {
+                                    if (isThunderbird) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                                 modifier = Modifier.size(20.dp)
                             )
                         }
 
-                        // Apple Mail circular blue upward-arrow Send button
-                        FilledIconButton(
-                            enabled = canSend,
-                            onClick = {
-                                val acct = selectedAccount ?: return@FilledIconButton
-                                viewModel.composeAndSend(
-                                    accountId = acct.id,
-                                    to = toField,
-                                    subject = subjectField,
-                                    body = bodyField,
-                                    onSuccess = onSentOpenThread
+                        if (isThunderbird) {
+                            IconButton(
+                                enabled = canSend,
+                                onClick = {
+                                    val acct = selectedAccount ?: return@IconButton
+                                    viewModel.composeAndSend(
+                                        accountId = acct.id,
+                                        to = toField,
+                                        subject = subjectField,
+                                        body = bodyField,
+                                        onSuccess = onSentOpenThread
+                                    )
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = "Send email",
+                                    tint = if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp)
                                 )
-                            },
-                            shape = CircleShape,
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            ),
-                            modifier = Modifier
-                                .padding(end = 10.dp)
-                                .size(34.dp)
-                        ) {
-                            Icon(
-                                Icons.Rounded.ArrowUpward,
-                                contentDescription = "Send email",
-                                modifier = Modifier.size(18.dp)
-                            )
+                            }
+                        } else {
+                            // Apple Mail circular blue upward-arrow Send button
+                            FilledIconButton(
+                                enabled = canSend,
+                                onClick = {
+                                    val acct = selectedAccount ?: return@FilledIconButton
+                                    viewModel.composeAndSend(
+                                        accountId = acct.id,
+                                        to = toField,
+                                        subject = subjectField,
+                                        body = bodyField,
+                                        onSuccess = onSentOpenThread
+                                    )
+                                },
+                                shape = CircleShape,
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                modifier = Modifier
+                                    .padding(end = 10.dp)
+                                    .size(34.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ArrowUpward,
+                                    contentDescription = "Send email",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 )

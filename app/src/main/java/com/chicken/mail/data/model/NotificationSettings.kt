@@ -177,6 +177,25 @@ enum class SidebarItem(val label: String) {
     TEST_NOTIFICATION("Test push notification")
 }
 
+enum class UiStyle(
+    val label: String,
+    val subtitle: String
+) {
+    IOS_MAIL(
+        label = "iOS Mail",
+        subtitle = "Apple Mailboxes header, bottom status bar & iMessage bubbles"
+    ),
+    THUNDERBIRD(
+        label = "Thunderbird",
+        subtitle = "Thunderbird Android toolbar, account color rail, Material 3 FAB & drawer"
+    );
+
+    companion object {
+        fun fromName(name: String?): UiStyle =
+            entries.firstOrNull { it.name == name } ?: IOS_MAIL
+    }
+}
+
 data class AppSettings(
     val pushNotificationsEnabled: Boolean = true,
     val refreshInterval: RefreshInterval = RefreshInterval.INSTANT_PUSH,
@@ -184,6 +203,7 @@ data class AppSettings(
     val quickResponses: List<String> = DEFAULT_QUICK_RESPONSES,
     val showQuickRepliesInChat: Boolean = true,
     val collapseQuotedText: Boolean = true,
+    val uiStyle: UiStyle = UiStyle.IOS_MAIL,
     val dynamicMaterialYouColor: Boolean = true,
     val amoledBlackDarkTheme: Boolean = false,
     /** When false (default), images load automatically in emails. When true, images stay hidden unless approved per email or sender. */

@@ -564,6 +564,10 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepo.setCollapseQuotedText(enabled) }
     }
 
+    fun setUiStyle(style: com.chicken.mail.data.model.UiStyle) {
+        viewModelScope.launch { settingsRepo.setUiStyle(style) }
+    }
+
     fun setDynamicColor(enabled: Boolean) {
         viewModelScope.launch { settingsRepo.setDynamicColor(enabled) }
     }

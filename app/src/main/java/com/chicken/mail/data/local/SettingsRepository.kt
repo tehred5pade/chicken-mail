@@ -12,6 +12,7 @@ import com.chicken.mail.data.model.AppSettings
 import com.chicken.mail.data.model.NotificationQuickAction
 import com.chicken.mail.data.model.RefreshInterval
 import com.chicken.mail.data.model.SwipeAction
+import com.chicken.mail.data.model.UiStyle
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -27,6 +28,7 @@ class SettingsRepository(private val context: Context) {
         val QUICK_RESPONSES = stringPreferencesKey("quick_responses")
         val SHOW_QUICK_REPLIES_IN_CHAT = booleanPreferencesKey("show_quick_replies_in_chat")
         val COLLAPSE_QUOTED_TEXT = booleanPreferencesKey("collapse_quoted_text")
+        val UI_STYLE = stringPreferencesKey("ui_style")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val AMOLED_BLACK = booleanPreferencesKey("amoled_black")
         val HIDE_IMAGES_UNLESS_APPROVED = booleanPreferencesKey("hide_images_unless_approved")
@@ -61,6 +63,7 @@ class SettingsRepository(private val context: Context) {
             quickResponses = quickResponses,
             showQuickRepliesInChat = prefs[Keys.SHOW_QUICK_REPLIES_IN_CHAT] ?: true,
             collapseQuotedText = prefs[Keys.COLLAPSE_QUOTED_TEXT] ?: true,
+            uiStyle = UiStyle.fromName(prefs[Keys.UI_STYLE]),
             dynamicMaterialYouColor = prefs[Keys.DYNAMIC_COLOR] ?: true,
             amoledBlackDarkTheme = prefs[Keys.AMOLED_BLACK] ?: false,
             blockRemoteImages = prefs[Keys.HIDE_IMAGES_UNLESS_APPROVED] ?: false,
@@ -112,6 +115,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setCollapseQuotedText(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.COLLAPSE_QUOTED_TEXT] = enabled }
+    }
+
+    suspend fun setUiStyle(style: UiStyle) {
+        context.settingsDataStore.edit { it[Keys.UI_STYLE] = style.name }
     }
 
     suspend fun setDynamicColor(enabled: Boolean) {

@@ -95,6 +95,7 @@ class MainActivity : ComponentActivity() {
             }
 
             ChickenTheme(
+                uiStyle = settings.uiStyle,
                 dynamicColor = settings.dynamicMaterialYouColor,
                 amoledBlack = settings.amoledBlackDarkTheme
             ) {

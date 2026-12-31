@@ -1,0 +1,3 @@
+- Added an Interface Style toggle at the top of Settings to switch anytime between Apple iOS Mail (default) and Thunderbird for Android UI
+- Thunderbird UI mode features Thunderbird's Material 3 palette (plus Material You dynamic color support), hamburger TopAppBar with inline search, per-account color stripe on every mail row, pill thread count badges, floating Compose FAB, pill navigation drawer, and Material 3 thread/compose bars
+- iOS Mail mode stays the default with Apple Mailboxes header, bottom status bar, and iMessage-style chat bubbles

@@ -56,13 +56,17 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
@@ -74,6 +78,8 @@ import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
@@ -103,12 +109,15 @@ import com.chicken.mail.data.model.MailFolder
 import com.chicken.mail.data.model.SidebarItem
 import com.chicken.mail.data.model.SwipeAction
 import com.chicken.mail.data.model.ThreadWithAccount
+import com.chicken.mail.data.model.UiStyle
 import com.chicken.mail.ui.components.ChickenLogo
 import com.chicken.mail.ui.components.SenderAvatar
 import com.chicken.mail.ui.components.TimePresetDialog
 import com.chicken.mail.ui.components.UndoSendBanner
 import com.chicken.mail.ui.components.formatRelativeTimestamp
 import com.chicken.mail.ui.theme.AppleColors
+import com.chicken.mail.ui.theme.LocalUiStyle
+import com.chicken.mail.ui.theme.ThunderbirdColors
 import com.chicken.mail.ui.viewmodel.InboxFilter
 import com.chicken.mail.ui.viewmodel.MailViewModel
 import kotlinx.coroutines.launch
@@ -139,6 +148,9 @@ fun InboxScreen(
     val pendingUndo by viewModel.pendingUndoSend.collectAsStateWithLifecycle()
     val updateState by viewModel.updateUiState.collectAsStateWithLifecycle()
 
+    val uiStyle = LocalUiStyle.current
+    val isThunderbird = uiStyle == UiStyle.THUNDERBIRD
+
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -146,6 +158,7 @@ fun InboxScreen(
     var showEditSidebarDialog by remember { mutableStateOf(false) }
     var showEmptyTrashDialog by remember { mutableStateOf(false) }
     var snoozeTargetThreadId by remember { mutableStateOf<String?>(null) }
+    var thunderbirdSearchOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { msg ->
@@ -219,7 +232,7 @@ fun InboxScreen(
                     SnackbarHost(snackbarHostState) { data ->
                         Snackbar(
                             snackbarData = data,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(if (isThunderbird) 10.dp else 14.dp),
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             contentColor = MaterialTheme.colorScheme.onSurface,
                             actionColor = MaterialTheme.colorScheme.primary
@@ -231,15 +244,37 @@ fun InboxScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .statusBarsPadding()
+                        .background(
+                            if (isThunderbird) MaterialTheme.colorScheme.surfaceContainerLow
+                            else MaterialTheme.colorScheme.surface
+                        )
                 ) {
-                    AppleMailInboxHeader(
-                        title = filterDisplayTitle(filter, accounts),
-                        query = searchQuery,
-                        onQueryChange = viewModel::updateSearchQuery,
-                        onMailboxesClick = { scope.launch { drawerState.open() } }
-                    )
+                    if (isThunderbird) {
+                        ThunderbirdInboxHeader(
+                            title = filterDisplayTitle(filter, accounts),
+                            unreadCount = unreadCount,
+                            totalCount = threads.size,
+                            isRefreshing = isRefreshing,
+                            searchOpen = thunderbirdSearchOpen || searchQuery.isNotEmpty(),
+                            query = searchQuery,
+                            onQueryChange = viewModel::updateSearchQuery,
+                            onOpenSearch = { thunderbirdSearchOpen = true },
+                            onCloseSearch = {
+                                thunderbirdSearchOpen = false
+                                viewModel.updateSearchQuery("")
+                            },
+                            onMenuClick = { scope.launch { drawerState.open() } }
+                        )
+                    } else {
+                        Box(modifier = Modifier.statusBarsPadding()) {
+                            AppleMailInboxHeader(
+                                title = filterDisplayTitle(filter, accounts),
+                                query = searchQuery,
+                                onQueryChange = viewModel::updateSearchQuery,
+                                onMailboxesClick = { scope.launch { drawerState.open() } }
+                            )
+                        }
+                    }
 
                     val latestRelease = updateState.availableRelease
                     if (com.chicken.mail.BuildConfig.ENABLE_SELF_UPDATER && latestRelease != null && searchQuery.isBlank()) {
@@ -343,19 +378,54 @@ fun InboxScreen(
                         }
                     }
 
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    )
+                    if (isThunderbird && isRefreshing) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.5.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                        )
+                    } else {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        )
+                    }
                 }
             },
             bottomBar = {
-                AppleMailBottomBar(
-                    isRefreshing = isRefreshing,
-                    unreadCount = unreadCount,
-                    totalCount = threads.size,
-                    onCompose = onOpenCompose
-                )
+                if (!isThunderbird) {
+                    AppleMailBottomBar(
+                        isRefreshing = isRefreshing,
+                        unreadCount = unreadCount,
+                        totalCount = threads.size,
+                        onCompose = onOpenCompose
+                    )
+                }
+            },
+            floatingActionButton = {
+                if (isThunderbird) {
+                    ExtendedFloatingActionButton(
+                        onClick = onOpenCompose,
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        shape = RoundedCornerShape(16.dp),
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = "Compose",
+                                modifier = Modifier.size(20.dp)
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = "Compose",
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    )
+                }
             }
         ) { innerPadding ->
             PullToRefreshBox(
@@ -375,7 +445,7 @@ fun InboxScreen(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 16.dp)
+                        contentPadding = PaddingValues(bottom = if (isThunderbird) 88.dp else 16.dp)
                     ) {
                         if (searchQuery.isNotBlank()) {
                             item(key = "section_header") {
@@ -527,6 +597,101 @@ fun InboxScreen(
             }
         )
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ThunderbirdInboxHeader(
+    title: String,
+    unreadCount: Int,
+    totalCount: Int,
+    isRefreshing: Boolean,
+    searchOpen: Boolean,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onOpenSearch: () -> Unit,
+    onCloseSearch: () -> Unit,
+    onMenuClick: () -> Unit
+) {
+    TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ),
+        navigationIcon = {
+            IconButton(onClick = if (searchOpen) onCloseSearch else onMenuClick) {
+                Icon(
+                    imageVector = if (searchOpen) Icons.Outlined.Close else Icons.Outlined.Menu,
+                    contentDescription = if (searchOpen) "Close search" else "Open menu",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        },
+        title = {
+            if (searchOpen) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "Search mail…",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            } else {
+                Column {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = when {
+                            isRefreshing -> "Checking mail…"
+                            unreadCount > 0 -> "$unreadCount unread · $totalCount messages"
+                            else -> "$totalCount messages"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
+        },
+        actions = {
+            if (searchOpen) {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { onQueryChange("") }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Clear search",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                IconButton(onClick = onOpenSearch) {
+                    Icon(
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = "Search",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+    )
 }
 
 @Composable
@@ -788,17 +953,19 @@ private fun EmailListRow(
     onClick: () -> Unit,
     onToggleFlag: () -> Unit
 ) {
+    val isThunderbird = LocalUiStyle.current == UiStyle.THUNDERBIRD
     val thread = item.thread
     val unread = thread.isUnread
     val weight = if (unread) FontWeight.Bold else FontWeight.Normal
     val surfaceColor = MaterialTheme.colorScheme.surface
     val unreadHighlightColor = MaterialTheme.colorScheme.primaryContainer
-        .copy(alpha = 0.42f)
+        .copy(alpha = if (isThunderbird) 0.34f else 0.42f)
         .compositeOver(surfaceColor)
     val rowBackground by animateColorAsState(
         targetValue = if (unread) unreadHighlightColor else surfaceColor,
         label = "unread_row_bg"
     )
+    val accountColor = Color(item.accountColorHex)
     val accentColor = MaterialTheme.colorScheme.primary
 
     Surface(
@@ -811,7 +978,14 @@ private fun EmailListRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .drawBehind {
-                    if (unread) {
+                    if (isThunderbird) {
+                        // Classic Thunderbird / K-9 Mail per-account color stripe on left edge
+                        drawRect(
+                            color = if (unread) accountColor else accountColor.copy(alpha = 0.42f),
+                            topLeft = Offset.Zero,
+                            size = Size(4.dp.toPx(), size.height)
+                        )
+                    } else if (unread) {
                         drawRect(
                             color = accentColor,
                             topLeft = Offset.Zero,
@@ -823,7 +997,12 @@ private fun EmailListRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(
+                        start = if (isThunderbird) 14.dp else 12.dp,
+                        end = 12.dp,
+                        top = 6.dp,
+                        bottom = 6.dp
+                    ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(
@@ -833,7 +1012,7 @@ private fun EmailListRow(
                     SenderAvatar(
                         name = thread.primarySenderName,
                         size = 38.dp,
-                        accountDotColor = Color(item.accountColorHex),
+                        accountDotColor = accountColor,
                         dotBorderColor = rowBackground
                     )
                     Spacer(Modifier.height(2.dp))
@@ -869,12 +1048,27 @@ private fun EmailListRow(
                         )
                         if (thread.messageCount > 1) {
                             Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = "${thread.messageCount}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (unread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            if (isThunderbird) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (unread) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
+                                ) {
+                                    Text(
+                                        text = "${thread.messageCount}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (unread) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = "${thread.messageCount}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (unread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         if (thread.hasPgpEncryption) {
                             Spacer(Modifier.width(4.dp))
@@ -940,7 +1134,7 @@ private fun EmailListRow(
                         Icon(
                             imageVector = Icons.Rounded.Star,
                             contentDescription = "Starred",
-                            tint = AppleColors.SystemOrangeLight,
+                            tint = if (isThunderbird) ThunderbirdColors.StarAmber else AppleColors.SystemOrangeLight,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -950,7 +1144,7 @@ private fun EmailListRow(
             HorizontalDivider(
                 thickness = 0.5.dp,
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                modifier = Modifier.padding(start = 70.dp)
+                modifier = if (isThunderbird) Modifier.fillMaxWidth() else Modifier.padding(start = 70.dp)
             )
         }
     }
@@ -1072,6 +1266,237 @@ private fun ChickenDrawerContent(
         if (isShown(SidebarItem.TRASH)) {
             add(Triple("Trash", Icons.Outlined.Delete to MaterialTheme.colorScheme.error, 0 to ((selectedFilter == InboxFilter.Folder(MailFolder.TRASH)) to { onSelectFilter(InboxFilter.Folder(MailFolder.TRASH)) })))
         }
+    }
+
+    val isThunderbird = LocalUiStyle.current == UiStyle.THUNDERBIRD
+
+    if (isThunderbird) {
+        ModalDrawerSheet(
+            modifier = Modifier.width(304.dp),
+            drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            // Thunderbird Android tonal header banner
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .padding(start = 18.dp, end = 8.dp, top = 18.dp, bottom = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ChickenLogo(size = 40.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Chicken",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "SMS-style emails",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = onEditSidebar) {
+                    Icon(
+                        imageVector = Icons.Outlined.Tune,
+                        contentDescription = "Customize sidebar",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+            )
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(vertical = 8.dp)
+            ) {
+                mailboxRows.forEach { (label, iconPair, statePair) ->
+                    val (icon, tint) = iconPair
+                    val (count, clickPair) = statePair
+                    val (selected, onClick) = clickPair
+                    NavigationDrawerItem(
+                        label = {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        selected = selected,
+                        onClick = onClick,
+                        icon = {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else tint,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        },
+                        badge = if (count > 0) {
+                            {
+                                Text(
+                                    text = "$count",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else null,
+                        colors = NavigationDrawerItemDefaults.colors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            unselectedContainerColor = Color.Transparent
+                        ),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                    )
+                }
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                )
+
+                Text(
+                    text = "Accounts",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp)
+                )
+
+                accounts.forEach { account ->
+                    val selected = selectedFilter == InboxFilter.SingleAccount(account.id)
+                    NavigationDrawerItem(
+                        label = {
+                            Column {
+                                Text(
+                                    text = account.displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = account.emailAddress,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        },
+                        selected = selected,
+                        onClick = { onSelectFilter(InboxFilter.SingleAccount(account.id)) },
+                        icon = {
+                            Box(
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(account.colorHex))
+                            )
+                        },
+                        colors = NavigationDrawerItemDefaults.colors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            unselectedContainerColor = Color.Transparent
+                        ),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                    )
+                }
+
+                NavigationDrawerItem(
+                    label = {
+                        Text(
+                            text = "Add account",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                    },
+                    selected = false,
+                    onClick = onAddAccount,
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Outlined.PersonAdd,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                )
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                )
+
+                if (isShown(SidebarItem.TEST_NOTIFICATION)) {
+                    NavigationDrawerItem(
+                        label = {
+                            Text(
+                                text = "Test push notification",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        },
+                        selected = false,
+                        onClick = onTestNotification,
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Outlined.NotificationsActive,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        },
+                        colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                    )
+                }
+
+                NavigationDrawerItem(
+                    label = {
+                        Text(
+                            text = "Settings",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                    },
+                    selected = false,
+                    onClick = onOpenSettings,
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                )
+
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+        return
     }
 
     ModalDrawerSheet(

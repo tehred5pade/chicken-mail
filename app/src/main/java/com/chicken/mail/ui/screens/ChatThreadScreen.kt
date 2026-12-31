@@ -32,8 +32,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.ScheduleSend
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Delete
@@ -72,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.chicken.mail.data.model.EmailMessage
+import com.chicken.mail.data.model.UiStyle
 import com.chicken.mail.data.privacy.OpenPgpHelper
 import com.chicken.mail.ui.components.InlineRemoteImage
 import com.chicken.mail.ui.components.OriginalEmailThreadView
@@ -81,6 +84,8 @@ import com.chicken.mail.ui.components.UndoSendBanner
 import com.chicken.mail.ui.components.formatBubbleTime
 import com.chicken.mail.ui.components.formatChatDateHeader
 import com.chicken.mail.ui.theme.AppleColors
+import com.chicken.mail.ui.theme.LocalUiStyle
+import com.chicken.mail.ui.theme.ThunderbirdColors
 import com.chicken.mail.ui.viewmodel.MailViewModel
 
 /**
@@ -190,22 +195,36 @@ private fun ChatThreadPage(
         }
     }
 
+    val isThunderbird = LocalUiStyle.current == UiStyle.THUNDERBIRD
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
             Column {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface
+                        containerColor = if (isThunderbird) {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        }
                     ),
                     navigationIcon = {
                         IconButton(onClick = onNavigateBack) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                contentDescription = "Back",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(30.dp)
-                            )
+                            if (isThunderbird) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                    contentDescription = "Back",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
                         }
                     },
                     title = {
@@ -216,22 +235,38 @@ private fun ChatThreadPage(
                                 accountDotColor = threadInfo?.let { Color(it.accountColorHex) }
                             )
                             Spacer(Modifier.width(9.dp))
-                            Text(
-                                text = thread?.primarySenderName ?: "Mail",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Column(modifier = Modifier.weight(1f, fill = false)) {
+                                Text(
+                                    text = thread?.primarySenderName ?: "Mail",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = if (isThunderbird) FontWeight.Medium else FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (isThunderbird && !thread?.subject.isNullOrBlank()) {
+                                    Text(
+                                        text = thread?.subject.orEmpty(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     },
                     actions = {
                         if (thread != null) {
+                            val actionTint = if (isThunderbird) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            }
                             IconButton(onClick = { showSnoozeDialog = true }) {
                                 Icon(
                                     imageVector = Icons.Outlined.Schedule,
                                     contentDescription = "Snooze",
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = actionTint,
                                     modifier = Modifier.size(21.dp)
                                 )
                             }
@@ -240,7 +275,11 @@ private fun ChatThreadPage(
                                 Icon(
                                     imageVector = if (thread.isFlagged) Icons.Rounded.Star else Icons.Outlined.StarBorder,
                                     contentDescription = "Flag",
-                                    tint = if (thread.isFlagged) AppleColors.SystemOrangeLight else MaterialTheme.colorScheme.primary,
+                                    tint = if (thread.isFlagged) {
+                                        if (isThunderbird) ThunderbirdColors.StarAmber else AppleColors.SystemOrangeLight
+                                    } else {
+                                        actionTint
+                                    },
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
@@ -252,7 +291,7 @@ private fun ChatThreadPage(
                                 Icon(
                                     imageVector = Icons.Outlined.Archive,
                                     contentDescription = "Archive",
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = actionTint,
                                     modifier = Modifier.size(21.dp)
                                 )
                             }
@@ -264,7 +303,7 @@ private fun ChatThreadPage(
                                 Icon(
                                     imageVector = Icons.Outlined.Delete,
                                     contentDescription = "Delete",
-                                    tint = MaterialTheme.colorScheme.error,
+                                    tint = if (isThunderbird) actionTint else MaterialTheme.colorScheme.error,
                                     modifier = Modifier.size(21.dp)
                                 )
                             }
@@ -272,7 +311,7 @@ private fun ChatThreadPage(
                     }
                 )
 
-                // Only show a slim Apple Mail remote-image bar when the user opted into blocking images
+                // Only show a slim remote-image bar when the user opted into blocking images
                 if (thread != null && totalBlockedRemoteImages > 0 && !allowRemoteImages) {
                     Row(
                         modifier = Modifier
@@ -319,7 +358,10 @@ private fun ChatThreadPage(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
+                    .background(
+                        if (isThunderbird) MaterialTheme.colorScheme.surfaceContainerLow
+                        else MaterialTheme.colorScheme.surface
+                    )
                     .navigationBarsPadding()
                     .imePadding()
             ) {
@@ -330,7 +372,7 @@ private fun ChatThreadPage(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                 )
 
-                // Apple iMessage-style capsule reply bar
+                // Reply bar (Apple iMessage capsule or Thunderbird Material 3 composer)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -338,10 +380,14 @@ private fun ChatThreadPage(
                     verticalAlignment = Alignment.Bottom
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(if (isThunderbird) 24.dp else 20.dp),
+                        color = if (isThunderbird) {
+                            MaterialTheme.colorScheme.surface
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
                         border = BorderStroke(
-                            0.75.dp,
+                            if (isThunderbird) 1.dp else 0.75.dp,
                             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
                         ),
                         modifier = Modifier.weight(1f)
@@ -398,7 +444,7 @@ private fun ChatThreadPage(
                             }
                         },
                         enabled = draftReply.isNotBlank(),
-                        shape = CircleShape,
+                        shape = if (isThunderbird) RoundedCornerShape(14.dp) else CircleShape,
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -408,9 +454,9 @@ private fun ChatThreadPage(
                         modifier = Modifier.size(38.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.ArrowUpward,
+                            imageVector = if (isThunderbird) Icons.AutoMirrored.Rounded.Send else Icons.Rounded.ArrowUpward,
                             contentDescription = "Send reply",
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(if (isThunderbird) 19.dp else 20.dp)
                         )
                     }
                 }
@@ -547,28 +593,42 @@ private fun ChatEmailBubble(
     onOpenRemoteImageUrl: (String) -> Unit,
     onDecryptPgp: (String) -> Unit
 ) {
+    val isThunderbird = LocalUiStyle.current == UiStyle.THUNDERBIRD
     var quotedExpanded by remember(message.id) { mutableStateOf(!collapseQuotedByDefault) }
     val isMe = message.isFromMe
     val imageUrls = remember(message.remoteImageUrls) {
         message.remoteImageUrls.lines().filter { it.isNotBlank() }
     }
 
-    val bubbleShape = if (isMe) {
-        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
+    val bubbleShape = if (isThunderbird) {
+        if (isMe) {
+            RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 4.dp)
+        } else {
+            RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 4.dp, bottomEnd = 16.dp)
+        }
     } else {
-        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp)
+        if (isMe) {
+            RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
+        } else {
+            RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp)
+        }
     }
 
-    val bubbleContainer = if (isMe) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
+    val bubbleContainer = when {
+        isThunderbird && isMe -> MaterialTheme.colorScheme.primaryContainer
+        isThunderbird && !isMe -> MaterialTheme.colorScheme.surfaceContainerLow
+        isMe -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    val bubbleContent = if (isMe) {
-        MaterialTheme.colorScheme.onPrimary
-    } else {
-        MaterialTheme.colorScheme.onSurface
+    val bubbleContent = when {
+        isThunderbird && isMe -> MaterialTheme.colorScheme.onPrimaryContainer
+        isThunderbird && !isMe -> MaterialTheme.colorScheme.onSurface
+        isMe -> MaterialTheme.colorScheme.onPrimary
+        else -> MaterialTheme.colorScheme.onSurface
     }
+    val bubbleBorder = if (isThunderbird && !isMe) {
+        BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+    } else null
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -600,7 +660,8 @@ private fun ChatEmailBubble(
             Surface(
                 shape = bubbleShape,
                 color = bubbleContainer,
-                contentColor = bubbleContent
+                contentColor = bubbleContent,
+                border = bubbleBorder
             ) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                     if (message.isPgpEncrypted || message.isPgpSigned) {
