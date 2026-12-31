@@ -187,7 +187,7 @@ enum class UiStyle(
     ),
     THUNDERBIRD(
         label = "Thunderbird",
-        subtitle = "Thunderbird Android toolbar, account color rail, Material 3 FAB & drawer"
+        subtitle = "Thunderbird Android toolbar, Material 3 FAB & drawer"
     );
 
     companion object {

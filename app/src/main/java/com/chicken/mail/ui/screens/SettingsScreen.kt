@@ -1125,14 +1125,14 @@ private fun UiStyleChoiceCard(
                                         .background(MaterialTheme.colorScheme.onSurfaceVariant)
                                 )
                             }
-                            // Color-striped Thunderbird mail rows
+                            // Clean Thunderbird mail rows
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 4.dp),
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                listOf(accent, Color(0xFFD93025), Color(0xFF188038)).forEach { stripe ->
+                                listOf(accent, Color(0xFFD93025), Color(0xFF188038)).forEach { avatarTint ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1141,21 +1141,14 @@ private fun UiStyleChoiceCard(
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .width(3.dp)
-                                                .height(10.dp)
-                                                .background(stripe)
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(avatarTint.copy(alpha = 0.7f))
                                         )
                                         Spacer(Modifier.width(5.dp))
                                         Box(
                                             modifier = Modifier
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(stripe.copy(alpha = 0.7f))
-                                        )
-                                        Spacer(Modifier.width(4.dp))
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth(0.55f)
+                                                .fillMaxWidth(0.58f)
                                                 .height(4.dp)
                                                 .clip(RoundedCornerShape(2.dp))
                                                 .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f))

@@ -978,14 +978,7 @@ private fun EmailListRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .drawBehind {
-                    if (isThunderbird) {
-                        // Classic Thunderbird / K-9 Mail per-account color stripe on left edge
-                        drawRect(
-                            color = if (unread) accountColor else accountColor.copy(alpha = 0.42f),
-                            topLeft = Offset.Zero,
-                            size = Size(4.dp.toPx(), size.height)
-                        )
-                    } else if (unread) {
+                    if (!isThunderbird && unread) {
                         drawRect(
                             color = accentColor,
                             topLeft = Offset.Zero,
@@ -997,12 +990,7 @@ private fun EmailListRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(
-                        start = if (isThunderbird) 14.dp else 12.dp,
-                        end = 12.dp,
-                        top = 6.dp,
-                        bottom = 6.dp
-                    ),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(
