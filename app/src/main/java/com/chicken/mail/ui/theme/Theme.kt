@@ -1,130 +1,185 @@
 package com.chicken.mail.ui.theme
 
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-private val ChickenLightColorScheme = lightColorScheme(
-    primary = Color(0xFF0B57D0),
+/** Authentic Apple iOS system colors for Light & Dark modes. */
+object AppleColors {
+    val SystemBlueLight = Color(0xFF007AFF)
+    val SystemBlueDark = Color(0xFF0A84FF)
+    val SystemGreenLight = Color(0xFF34C759)
+    val SystemGreenDark = Color(0xFF30D158)
+    val SystemOrangeLight = Color(0xFFFF9500)
+    val SystemOrangeDark = Color(0xFFFF9F0A)
+    val SystemRedLight = Color(0xFFFF3B30)
+    val SystemRedDark = Color(0xFFFF453A)
+    val SystemPurpleLight = Color(0xFFAF52DE)
+    val SystemPurpleDark = Color(0xFFBF5AF2)
+    val SystemIndigo = Color(0xFF5856D6)
+    val SystemTeal = Color(0xFF30B0C7)
+}
+
+private val AppleLightColorScheme = lightColorScheme(
+    primary = AppleColors.SystemBlueLight,
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFD3E3FD),
-    onPrimaryContainer = Color(0xFF041E49),
-    secondary = Color(0xFF00639B),
+    primaryContainer = Color(0xFFE5F1FF),
+    onPrimaryContainer = Color(0xFF004099),
+    secondary = Color(0xFF5856D6),
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFC2E7FF),
-    onSecondaryContainer = Color(0xFF001D35),
-    tertiary = Color(0xFFC5221F),
+    secondaryContainer = Color(0xFFEFEFF4),
+    onSecondaryContainer = Color(0xFF1C1C1E),
+    tertiary = AppleColors.SystemOrangeLight,
     onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFFCE8E6),
-    onTertiaryContainer = Color(0xFF410E0B),
+    tertiaryContainer = Color(0xFFFFF3E0),
+    onTertiaryContainer = Color(0xFF5C3300),
+    error = AppleColors.SystemRedLight,
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFFE5E5),
+    onErrorContainer = Color(0xFF8E0000),
     background = Color(0xFFFFFFFF),
-    onBackground = Color(0xFF1F1F1F),
+    onBackground = Color(0xFF000000),
     surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF1F1F1F),
-    surfaceVariant = Color(0xFFE1E3E1),
-    onSurfaceVariant = Color(0xFF444746),
+    onSurface = Color(0xFF000000),
+    surfaceVariant = Color(0xFFF2F2F7),
+    onSurfaceVariant = Color(0xFF8E8E93),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF8FAFD),
-    surfaceContainer = Color(0xFFF0F4F9),
-    surfaceContainerHigh = Color(0xFFE9EEF6),
-    surfaceContainerHighest = Color(0xFFDDE3EA),
-    outline = Color(0xFF747775),
-    outlineVariant = Color(0xFFC4C7C5)
+    surfaceContainerLow = Color(0xFFF2F2F7),
+    surfaceContainer = Color(0xFFF2F2F7),
+    surfaceContainerHigh = Color(0xFFE5E5EA),
+    surfaceContainerHighest = Color(0xFFD1D1D6),
+    outline = Color(0xFFC7C7CC),
+    outlineVariant = Color(0xFFC6C6C8)
 )
 
-private val ChickenDarkColorScheme = darkColorScheme(
-    primary = Color(0xFFA8C7FA),
-    onPrimary = Color(0xFF062E6F),
-    primaryContainer = Color(0xFF0842A0),
-    onPrimaryContainer = Color(0xFFD3E3FD),
-    secondary = Color(0xFF7FCFFF),
-    onSecondary = Color(0xFF003355),
-    secondaryContainer = Color(0xFF004A77),
-    onSecondaryContainer = Color(0xFFC2E7FF),
-    tertiary = Color(0xFFF28B82),
-    onTertiary = Color(0xFF601410),
-    tertiaryContainer = Color(0xFF8C1D18),
-    onTertiaryContainer = Color(0xFFF9DEDC),
-    background = Color(0xFF131314),
-    onBackground = Color(0xFFE3E3E3),
-    surface = Color(0xFF131314),
-    onSurface = Color(0xFFE3E3E3),
-    surfaceVariant = Color(0xFF444746),
-    onSurfaceVariant = Color(0xFFC4C7C5),
-    surfaceContainerLowest = Color(0xFF0E0E0E),
-    surfaceContainerLow = Color(0xFF1B1B1D),
-    surfaceContainer = Color(0xFF1E1F20),
-    surfaceContainerHigh = Color(0xFF282A2C),
-    surfaceContainerHighest = Color(0xFF333537),
-    outline = Color(0xFF8E918F),
-    outlineVariant = Color(0xFF444746)
+private val AppleDarkColorScheme = darkColorScheme(
+    primary = AppleColors.SystemBlueDark,
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFF0A2E5C),
+    onPrimaryContainer = Color(0xFFD6EAFF),
+    secondary = Color(0xFF5E5CE6),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFF2C2C2E),
+    onSecondaryContainer = Color(0xFFFFFFFF),
+    tertiary = AppleColors.SystemOrangeDark,
+    onTertiary = Color(0xFF000000),
+    tertiaryContainer = Color(0xFF3A2800),
+    onTertiaryContainer = Color(0xFFFFD699),
+    error = AppleColors.SystemRedDark,
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFF3D1214),
+    onErrorContainer = Color(0xFFFFB4AB),
+    background = Color(0xFF000000),
+    onBackground = Color(0xFFFFFFFF),
+    surface = Color(0xFF000000),
+    onSurface = Color(0xFFFFFFFF),
+    surfaceVariant = Color(0xFF1C1C1E),
+    onSurfaceVariant = Color(0xFF8E8E93),
+    surfaceContainerLowest = Color(0xFF000000),
+    surfaceContainerLow = Color(0xFF1C1C1E),
+    surfaceContainer = Color(0xFF1C1C1E),
+    surfaceContainerHigh = Color(0xFF2C2C2E),
+    surfaceContainerHighest = Color(0xFF3A3A3C),
+    outline = Color(0xFF48484A),
+    outlineVariant = Color(0xFF38383A)
 )
 
 private fun ColorScheme.toTrueAmoledBlack(): ColorScheme = copy(
     background = Color(0xFF000000),
     surface = Color(0xFF000000),
     surfaceContainerLowest = Color(0xFF000000),
-    surfaceContainerLow = Color(0xFF0B0B0D),
-    surfaceContainer = Color(0xFF111214),
-    surfaceContainerHigh = Color(0xFF18191C),
-    surfaceContainerHighest = Color(0xFF222428)
+    surfaceContainerLow = Color(0xFF141416),
+    surfaceContainer = Color(0xFF1C1C1E),
+    surfaceContainerHigh = Color(0xFF262629),
+    surfaceContainerHighest = Color(0xFF323236)
 )
 
-private val ChickenTypography = Typography(
-    titleLarge = TextStyle(
-        fontWeight = FontWeight.SemiBold,
+private val AppleTypography = Typography(
+    headlineLarge = TextStyle(
+        fontWeight = FontWeight.Bold,
+        fontSize = 31.sp,
+        lineHeight = 36.sp,
+        letterSpacing = (-0.6).sp
+    ),
+    headlineSmall = TextStyle(
+        fontWeight = FontWeight.Bold,
         fontSize = 22.sp,
-        lineHeight = 28.sp
+        lineHeight = 28.sp,
+        letterSpacing = (-0.3).sp
+    ),
+    titleLarge = TextStyle(
+        fontWeight = FontWeight.Bold,
+        fontSize = 20.sp,
+        lineHeight = 25.sp,
+        letterSpacing = (-0.3).sp
     ),
     titleMedium = TextStyle(
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
-        lineHeight = 22.sp
+        lineHeight = 21.sp,
+        letterSpacing = (-0.2).sp
+    ),
+    titleSmall = TextStyle(
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 15.sp,
+        lineHeight = 20.sp,
+        letterSpacing = (-0.15).sp
     ),
     bodyLarge = TextStyle(
         fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
-        lineHeight = 22.sp
+        fontSize = 16.sp,
+        lineHeight = 21.sp,
+        letterSpacing = (-0.2).sp
     ),
     bodyMedium = TextStyle(
         fontWeight = FontWeight.Normal,
+        fontSize = 14.5.sp,
+        lineHeight = 19.sp,
+        letterSpacing = (-0.15).sp
+    ),
+    bodySmall = TextStyle(
+        fontWeight = FontWeight.Normal,
+        fontSize = 13.5.sp,
+        lineHeight = 18.sp,
+        letterSpacing = (-0.1).sp
+    ),
+    labelLarge = TextStyle(
+        fontWeight = FontWeight.Medium,
         fontSize = 14.sp,
-        lineHeight = 20.sp
+        lineHeight = 18.sp,
+        letterSpacing = (-0.1).sp
     ),
     labelMedium = TextStyle(
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
-        lineHeight = 16.sp
+        lineHeight = 16.sp,
+        letterSpacing = 0.sp
+    ),
+    labelSmall = TextStyle(
+        fontWeight = FontWeight.Normal,
+        fontSize = 11.5.sp,
+        lineHeight = 14.sp,
+        letterSpacing = 0.sp
     )
 )
 
 @Composable
 fun ChickenTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = true,
+    dynamicColor: Boolean = false,
     amoledBlack: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val baseScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-        darkTheme -> ChickenDarkColorScheme
-        else -> ChickenLightColorScheme
-    }
+    // Always use Apple iOS Mail's crisp system palette for an authentic iOS look
+    val baseScheme = if (darkTheme) AppleDarkColorScheme else AppleLightColorScheme
 
     val colorScheme = if (darkTheme && amoledBlack) {
         baseScheme.toTrueAmoledBlack()
@@ -134,7 +189,7 @@ fun ChickenTheme(
 
     MaterialTheme(
         colorScheme = colorScheme,
-        typography = ChickenTypography,
+        typography = AppleTypography,
         content = content
     )
 }

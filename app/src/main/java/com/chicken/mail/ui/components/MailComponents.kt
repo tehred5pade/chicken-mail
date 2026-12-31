@@ -32,15 +32,15 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
-private val GmailAvatarPalette = listOf(
-    Color(0xFF1A73E8),
-    Color(0xFFD93025),
-    Color(0xFF188038),
-    Color(0xFFE37400),
-    Color(0xFF8430CE),
-    Color(0xFF007B83),
-    Color(0xFFC2185B),
-    Color(0xFF3949AB)
+private val AppleAvatarPalette = listOf(
+    Color(0xFF007AFF), // iOS Blue
+    Color(0xFF5856D6), // iOS Indigo
+    Color(0xFF34C759), // iOS Green
+    Color(0xFFFF9500), // iOS Orange
+    Color(0xFFAF52DE), // iOS Purple
+    Color(0xFF30B0C7), // iOS Teal
+    Color(0xFFFF2D55), // iOS Pink
+    Color(0xFF8E8E93)  // iOS Gray
 )
 
 @Composable
@@ -52,7 +52,7 @@ fun ChickenLogo(
         modifier = modifier.size(size),
         shape = CircleShape,
         color = Color(0xFFF6F4F0),
-        tonalElevation = 1.dp
+        tonalElevation = 0.dp
     ) {
         Image(
             painter = painterResource(id = R.drawable.chicken_logo),
@@ -72,7 +72,7 @@ fun SenderAvatar(
     modifier: Modifier = Modifier
 ) {
     val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
-    val bgColor = GmailAvatarPalette[abs(name.hashCode()) % GmailAvatarPalette.size]
+    val bgColor = AppleAvatarPalette[abs(name.hashCode()) % AppleAvatarPalette.size]
 
     Box(modifier = modifier.size(size)) {
         Box(
@@ -85,14 +85,14 @@ fun SenderAvatar(
             Text(
                 text = initial,
                 color = Color.White,
-                fontWeight = FontWeight.Medium,
-                fontSize = (size.value * 0.44f).sp
+                fontWeight = FontWeight.SemiBold,
+                fontSize = (size.value * 0.43f).sp
             )
         }
         if (accountDotColor != null) {
             Box(
                 modifier = Modifier
-                    .size(13.dp)
+                    .size(12.dp)
                     .align(Alignment.BottomEnd)
                     .clip(CircleShape)
                     .background(accountDotColor)

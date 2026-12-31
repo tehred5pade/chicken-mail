@@ -1,0 +1,3 @@
+- Redesigned Chicken to look and feel like Apple's stock iOS Mail app (iOS System Blue, true OLED black dark mode, large-title inbox header, compact rounded search bar, Mailboxes grouped sidebar, Apple Mail bottom toolbar with compose icon, iOS grouped Settings with green switches, and inline New Message compose).
+- Removed clutter from the email view (top-bar view-mode & sparkle icons, subject/tracker/view-mode chip strip, duplicate large subject + Inbox/email header, and bottom quick-reply chips).
+- Collapsed multi-email threads by default behind a `+N` pill right on the latest email's header row — tap `+N` to expand past emails and tap `−` to collapse them all; closing and reopening an email always resets past emails to collapsed.

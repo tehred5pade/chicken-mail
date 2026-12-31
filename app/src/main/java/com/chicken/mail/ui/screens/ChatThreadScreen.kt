@@ -5,9 +5,9 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,45 +28,31 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.ScheduleSend
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Archive
-import androidx.compose.material.icons.outlined.Article
 import androidx.compose.material.icons.outlined.AttachFile
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.Forum
-import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.StarBorder
-import androidx.compose.material.icons.outlined.Unsubscribe
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -79,15 +65,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.chicken.mail.data.ai.ThreadInsights
 import com.chicken.mail.data.model.EmailMessage
 import com.chicken.mail.data.privacy.OpenPgpHelper
-import com.chicken.mail.ui.components.AccountBadgePill
 import com.chicken.mail.ui.components.InlineRemoteImage
 import com.chicken.mail.ui.components.OriginalEmailThreadView
 import com.chicken.mail.ui.components.SenderAvatar
@@ -95,14 +80,16 @@ import com.chicken.mail.ui.components.TimePresetDialog
 import com.chicken.mail.ui.components.UndoSendBanner
 import com.chicken.mail.ui.components.formatBubbleTime
 import com.chicken.mail.ui.components.formatChatDateHeader
+import com.chicken.mail.ui.theme.AppleColors
 import com.chicken.mail.ui.viewmodel.MailViewModel
 
 /**
- * Swipe-navigable thread viewer:
+ * Swipe-navigable Apple iOS Mail / iMessage thread viewer:
  * - Ordered newest-first (matching the Inbox list):
  *   - Swipe RIGHT -> next newer email (page - 1)
  *   - Swipe LEFT  -> previous older email (page + 1)
- * - Supports toggling between Chicken's SMS-style Chat View and Original Gmail-style Email View.
+ * - Automatically displays suspected business emails in clean Original Email View
+ *   and individual conversations in iMessage-style Chat View.
  */
 @Composable
 fun ChatThreadScreen(
@@ -139,8 +126,7 @@ fun ChatThreadScreen(
         val pageThreadId = pagerThreadIds[page]
         ChatThreadPage(
             threadId = pageThreadId,
-            pageIndex = page,
-            totalPages = pagerThreadIds.size,
+            isActivePage = pagerState.currentPage == page,
             viewModel = viewModel,
             onNavigateBack = onNavigateBack
         )
@@ -151,8 +137,7 @@ fun ChatThreadScreen(
 @Composable
 private fun ChatThreadPage(
     threadId: String,
-    pageIndex: Int,
-    totalPages: Int,
+    isActivePage: Boolean,
     viewModel: MailViewModel,
     onNavigateBack: () -> Unit
 ) {
@@ -166,22 +151,16 @@ private fun ChatThreadPage(
     val pendingUndo by viewModel.pendingUndoSend.collectAsStateWithLifecycle()
 
     var draftReply by remember(threadId) { mutableStateOf("") }
-    var showHeaderDetails by remember(threadId) { mutableStateOf(false) }
-    var userOverrodeViewMode by remember(threadId) { mutableStateOf<Boolean?>(null) }
     var loadImagesForThisEmail by remember(threadId) { mutableStateOf(false) }
     var showSnoozeDialog by remember(threadId) { mutableStateOf(false) }
     var showScheduleReplyDialog by remember(threadId) { mutableStateOf(false) }
 
-    var isAnalyzing by remember(threadId) { mutableStateOf(false) }
-    var insights by remember(threadId) { mutableStateOf<ThreadInsights?>(null) }
-
     val listState = rememberLazyListState()
 
     val thread = threadInfo?.thread
-    val isSuspectedBusiness = remember(thread, messages) {
+    val showOriginalEmailView = remember(thread, messages) {
         com.chicken.mail.data.privacy.SenderClassifier.isSuspectedBusiness(thread, messages)
     }
-    val showOriginalEmailView = userOverrodeViewMode ?: isSuspectedBusiness
     val senderTrustedForImages = thread != null &&
         thread.primarySenderEmail.lowercase() in settings.trustedImageSenders
     val allowRemoteImages = !settings.blockRemoteImages || senderTrustedForImages || loadImagesForThisEmail
@@ -212,6 +191,7 @@ private fun ChatThreadPage(
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
             Column {
                 TopAppBar(
@@ -220,85 +200,48 @@ private fun ChatThreadPage(
                     ),
                     navigationIcon = {
                         IconButton(onClick = onNavigateBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = "Back",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(30.dp)
+                            )
                         }
                     },
                     title = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable { showHeaderDetails = !showHeaderDetails }
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             SenderAvatar(
                                 name = thread?.primarySenderName ?: "?",
-                                size = 36.dp,
+                                size = 32.dp,
                                 accountDotColor = threadInfo?.let { Color(it.accountColorHex) }
                             )
-                            Spacer(Modifier.width(10.dp))
-                            Column {
-                                Text(
-                                    text = thread?.primarySenderName ?: "Conversation",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (threadInfo != null) {
-                                    val posLabel = if (totalPages > 1) " · ${pageIndex + 1}/$totalPages" else ""
-                                    Text(
-                                        text = "via ${threadInfo!!.accountEmail}$posLabel",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
+                            Spacer(Modifier.width(9.dp))
+                            Text(
+                                text = thread?.primarySenderName ?: "Mail",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     },
                     actions = {
                         if (thread != null) {
-                            // Toggle Original Email View (Gmail-style) vs Chat View
-                            IconButton(
-                                onClick = { userOverrodeViewMode = !showOriginalEmailView }
-                            ) {
-                                Icon(
-                                    imageVector = if (showOriginalEmailView) Icons.Outlined.Forum else Icons.Outlined.Article,
-                                    contentDescription = if (showOriginalEmailView) "Switch to Chat View" else "Original Email View",
-                                    tint = if (showOriginalEmailView) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            // Summarize & Extract (On-Device Free or BYOK AI)
-                            IconButton(
-                                enabled = !isAnalyzing,
-                                onClick = {
-                                    isAnalyzing = true
-                                    viewModel.analyzeThread(thread.id) { res ->
-                                        isAnalyzing = false
-                                        insights = res.getOrNull()
-                                    }
-                                }
-                            ) {
-                                if (isAnalyzing) {
-                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Icon(
-                                        Icons.Outlined.AutoAwesome,
-                                        contentDescription = "Summarize & Extract",
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
-
                             IconButton(onClick = { showSnoozeDialog = true }) {
-                                Icon(Icons.Outlined.Schedule, contentDescription = "Snooze")
+                                Icon(
+                                    imageVector = Icons.Outlined.Schedule,
+                                    contentDescription = "Snooze",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(21.dp)
+                                )
                             }
 
                             IconButton(onClick = { viewModel.toggleFlag(thread.id) }) {
                                 Icon(
                                     imageVector = if (thread.isFlagged) Icons.Rounded.Star else Icons.Outlined.StarBorder,
                                     contentDescription = "Flag",
-                                    tint = if (thread.isFlagged) Color(0xFFF4B400) else MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = if (thread.isFlagged) AppleColors.SystemOrangeLight else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
 
@@ -306,175 +249,70 @@ private fun ChatThreadPage(
                                 viewModel.archiveThread(thread.id)
                                 onNavigateBack()
                             }) {
-                                Icon(Icons.Outlined.Archive, contentDescription = "Archive")
+                                Icon(
+                                    imageVector = Icons.Outlined.Archive,
+                                    contentDescription = "Archive",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(21.dp)
+                                )
                             }
 
                             IconButton(onClick = {
                                 viewModel.deleteThread(thread.id)
                                 onNavigateBack()
                             }) {
-                                Icon(Icons.Outlined.Delete, contentDescription = "Delete")
+                                Icon(
+                                    imageVector = Icons.Outlined.Delete,
+                                    contentDescription = "Delete",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(21.dp)
+                                )
                             }
                         }
                     }
                 )
 
-                // Compact subject + View mode + Privacy Shield + One-Tap Unsubscribe strip
-                if (thread != null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        tonalElevation = 1.dp,
+                // Only show a slim Apple Mail remote-image bar when the user opted into blocking images
+                if (thread != null && totalBlockedRemoteImages > 0 && !allowRemoteImages) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { showHeaderDetails = !showHeaderDetails }
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .padding(horizontal = 16.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = thread.subject,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = if (showHeaderDetails) 3 else 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Icon(
-                                    imageVector = if (showHeaderDetails) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                                    contentDescription = "Toggle details",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-
-                            // View mode + Privacy & Unsubscribe action bar
-                            val hasUnsub = thread.unsubscribeUrl.isNotBlank() || thread.unsubscribeMailto.isNotBlank()
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                AssistChip(
-                                    onClick = { userOverrodeViewMode = !showOriginalEmailView },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = if (showOriginalEmailView) Icons.Outlined.Forum else Icons.Outlined.Article,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    label = {
-                                        Text(
-                                            text = if (showOriginalEmailView) "Switch to Chat view" else "Original email view",
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                    }
-                                )
-
-                                if (thread.trackersBlockedCount > 0) {
-                                    AssistChip(
-                                        onClick = {},
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Outlined.Shield,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp),
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                        },
-                                        label = {
-                                            Text(
-                                                "${thread.trackersBlockedCount} tracker(s) stripped",
-                                                style = MaterialTheme.typography.labelSmall
-                                            )
-                                        }
-                                    )
+                        Text(
+                            text = "Remote images hidden",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Text(
+                                text = "Load",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.clickable { loadImagesForThisEmail = true }
+                            )
+                            Text(
+                                text = "Always",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.clickable {
+                                    loadImagesForThisEmail = true
+                                    viewModel.trustSenderForImages(thread.primarySenderEmail)
                                 }
-
-                                    if (totalBlockedRemoteImages > 0 && !allowRemoteImages) {
-                                        AssistChip(
-                                            onClick = { loadImagesForThisEmail = true },
-                                            leadingIcon = {
-                                                Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            },
-                                            label = {
-                                                Text(
-                                                    "Load images (this email)",
-                                                    style = MaterialTheme.typography.labelSmall
-                                                )
-                                            }
-                                        )
-                                        AssistChip(
-                                            onClick = {
-                                                loadImagesForThisEmail = true
-                                                viewModel.trustSenderForImages(thread.primarySenderEmail)
-                                            },
-                                            leadingIcon = {
-                                                Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            },
-                                            label = {
-                                                Text(
-                                                    "Always load for ${thread.primarySenderName.substringBefore(" ")}",
-                                                    style = MaterialTheme.typography.labelSmall
-                                                )
-                                            }
-                                        )
-                                    }
-
-                                    if (hasUnsub) {
-                                        AssistChip(
-                                            onClick = {
-                                                viewModel.unsubscribeThread(thread.id) { fallbackUrl ->
-                                                    openExternalUrl(fallbackUrl)
-                                                }
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    Icons.Outlined.Unsubscribe,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp),
-                                                    tint = MaterialTheme.colorScheme.error
-                                                )
-                                            },
-                                            label = {
-                                                Text(
-                                                    text = if (thread.unsubscribeOneClick) "One-Tap Unsubscribe" else "Unsubscribe",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.error
-                                                )
-                                            }
-                                        )
-                                    }
-                            }
-
-                            AnimatedVisibility(visible = showHeaderDetails) {
-                                Column(
-                                    modifier = Modifier.padding(top = 4.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = "From: ${thread.primarySenderName} <${thread.primarySenderEmail}>",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    threadInfo?.let { info ->
-                                        AccountBadgePill(
-                                            label = "${info.accountDisplayName} · ${info.accountEmail}",
-                                            colorHex = info.accountColorHex
-                                        )
-                                    }
-                                }
-                            }
+                            )
                         }
                     }
                 }
+
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
             }
         },
         bottomBar = {
@@ -487,63 +325,64 @@ private fun ChatThreadPage(
             ) {
                 UndoSendBanner(pending = pendingUndo, onUndo = viewModel::cancelPendingUndoSend)
 
-                if (settings.showQuickRepliesInChat && settings.quickResponses.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        settings.quickResponses.forEach { quickReply ->
-                            AssistChip(
-                                onClick = { viewModel.sendReply(threadId, quickReply) },
-                                label = {
-                                    Text(
-                                        text = quickReply,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1
-                                    )
-                                },
-                                shape = RoundedCornerShape(999.dp)
-                            )
-                        }
-                    }
-                }
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
 
-                // SMS-style reply bar with Send Later clock & Send button
+                // Apple iMessage-style capsule reply bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.Bottom
                 ) {
-                    OutlinedTextField(
-                        value = draftReply,
-                        onValueChange = { draftReply = it },
-                        placeholder = {
-                            Text("Reply to ${thread?.primarySenderName?.substringBefore(" ") ?: "thread"}...")
-                        },
-                        shape = RoundedCornerShape(26.dp),
-                        maxLines = 4,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            focusedBorderColor = Color.Transparent,
-                            unfocusedBorderColor = Color.Transparent
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(
+                            0.75.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
                         ),
                         modifier = Modifier.weight(1f)
-                    )
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            if (draftReply.isEmpty()) {
+                                Text(
+                                    text = "Reply to ${thread?.primarySenderName?.substringBefore(" ") ?: "sender"}...",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = draftReply,
+                                onValueChange = { draftReply = it },
+                                maxLines = 4,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
 
                     if (draftReply.isNotBlank()) {
                         IconButton(
                             onClick = { showScheduleReplyDialog = true },
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(40.dp)
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Outlined.ScheduleSend,
                                 contentDescription = "Send reply later",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     } else {
@@ -562,13 +401,16 @@ private fun ChatThreadPage(
                         shape = CircleShape,
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                         ),
-                        modifier = Modifier.size(48.dp)
+                        modifier = Modifier.size(38.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = "Send reply"
+                            imageVector = Icons.Rounded.ArrowUpward,
+                            contentDescription = "Send reply",
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -577,11 +419,13 @@ private fun ChatThreadPage(
     ) { innerPadding ->
         if (showOriginalEmailView) {
             OriginalEmailThreadView(
+                threadId = threadId,
                 thread = thread,
                 accountEmail = threadInfo?.accountEmail.orEmpty(),
-                accountColorHex = threadInfo?.accountColorHex ?: 0xFF1A73E8L,
+                accountColorHex = threadInfo?.accountColorHex ?: 0xFF007AFFL,
                 messages = messages,
                 allowRemoteImages = allowRemoteImages,
+                isActivePage = isActivePage,
                 onOpenExternalUrl = { url -> openExternalUrl(url) },
                 onDecryptPgp = { armored ->
                     if (OpenPgpHelper.isOpenKeychainInstalled(context)) {
@@ -603,18 +447,8 @@ private fun ChatThreadPage(
                     .padding(innerPadding)
                     .background(MaterialTheme.colorScheme.surface),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                // Collapsible AI / On-Device Summary & Action Extraction Card
-                if (insights != null) {
-                    item(key = "thread_insights_card") {
-                        ThreadInsightsCard(
-                            insights = insights!!,
-                            onDismiss = { insights = null }
-                        )
-                    }
-                }
-
                 itemsIndexed(messages, key = { _, msg -> msg.id }) { index, msg ->
                     val prev = messages.getOrNull(index - 1)
                     val next = messages.getOrNull(index + 1)
@@ -687,98 +521,19 @@ private fun ChatThreadPage(
 }
 
 @Composable
-private fun ThreadInsightsCard(
-    insights: ThreadInsights,
-    onDismiss: () -> Unit
-) {
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-        ),
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 8.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Outlined.AutoAwesome,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "Thread Summary & Highlights",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                TextButton(onClick = onDismiss) { Text("Hide") }
-            }
-
-            Text(
-                text = insights.engineLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            insights.summaryBullets.forEach { bullet ->
-                Text("• $bullet", style = MaterialTheme.typography.bodySmall)
-            }
-
-            if (insights.actionItems.isNotEmpty()) {
-                Text("Next steps", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                insights.actionItems.forEach { action ->
-                    Text("→ $action", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-
-            if (insights.detectedAmounts.isNotEmpty() || insights.detectedDatesOrCodes.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    insights.detectedAmounts.forEach { amt ->
-                        AssistChip(onClick = {}, label = { Text("💵 $amt", style = MaterialTheme.typography.labelSmall) })
-                    }
-                    insights.detectedDatesOrCodes.forEach { item ->
-                        AssistChip(onClick = {}, label = { Text("📅 $item", style = MaterialTheme.typography.labelSmall) })
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun DateDividerPill(label: String) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 10.dp),
+            .padding(vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-            )
-        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

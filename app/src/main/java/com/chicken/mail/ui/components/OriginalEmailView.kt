@@ -23,19 +23,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,88 +59,140 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Gmail-style original email thread renderer:
- * - Shows full subject header, chronological message cards (latest expanded by default)
- * - Renders original sanitized HTML inside a sandboxed, JS-disabled WebView
- * - Respects Chicken's "Hide images unless approved" setting via WebView image blocking
- * - Opens clicked links externally via Chrome Custom Tabs
+ * Apple iOS Mail style email thread renderer:
+ * - Collapses older messages in multi-email threads by default behind a crisp `+N` pill on the
+ *   latest email's header row (and resets to collapsed every time the email is closed & reopened).
+ * - Clicking `+N` expands all past messages and turns the toggle into a `−` button to collapse all.
+ * - Renders original sanitized HTML inside a sandboxed, JS-disabled WebView.
+ * - Opens clicked links externally via Chrome Custom Tabs.
  */
 @Composable
 fun OriginalEmailThreadView(
+    threadId: String,
     thread: EmailThread?,
     accountEmail: String,
     accountColorHex: Long,
     messages: List<EmailMessage>,
     allowRemoteImages: Boolean,
+    isActivePage: Boolean = true,
     onOpenExternalUrl: (String) -> Unit,
     onDecryptPgp: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Always default to collapsed whenever this email is opened (or swiped away and returned to)
+    var olderExpanded by remember(threadId) { mutableStateOf(false) }
+    LaunchedEffect(isActivePage) {
+        if (!isActivePage) olderExpanded = false
+    }
+
+    val olderMessages = remember(messages) {
+        if (messages.size > 1) messages.dropLast(1) else emptyList()
+    }
+    val latestMessage = messages.lastOrNull()
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface),
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
-        if (thread != null) {
-            item(key = "original_subject_header") {
-                Column(
+        if (olderExpanded && olderMessages.isNotEmpty()) {
+            item(key = "older_collapse_bar") {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = thread.subject.ifBlank { "(No subject)" },
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Normal,
-                        color = MaterialTheme.colorScheme.onSurface
+                        text = "${olderMessages.size} earlier ${if (olderMessages.size == 1) "message" else "messages"}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest
-                        ) {
-                            Text(
-                                text = thread.folder.name.lowercase().replaceFirstChar { it.uppercase() },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
-                        }
-                        Text(
-                            text = accountEmail,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    CollapseCountPill(
+                        expanded = true,
+                        collapsedCount = olderMessages.size,
+                        onClick = { olderExpanded = false }
+                    )
                 }
                 HorizontalDivider(
                     thickness = 0.5.dp,
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                 )
             }
+
+            items(olderMessages, key = { msg -> "orig_old_${msg.id}" }) { msg ->
+                OriginalEmailMessageItem(
+                    message = msg,
+                    accountColorHex = accountColorHex,
+                    initiallyExpanded = false,
+                    collapsedOlderCount = 0,
+                    olderExpanded = false,
+                    onToggleOlderExpanded = null,
+                    allowRemoteImages = allowRemoteImages,
+                    onOpenExternalUrl = onOpenExternalUrl,
+                    onDecryptPgp = onDecryptPgp
+                )
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.padding(start = 68.dp)
+                )
+            }
         }
 
-        itemsIndexed(messages, key = { _, msg -> "orig_${msg.id}" }) { index, msg ->
-            val isLatest = index == messages.lastIndex
-            OriginalEmailMessageItem(
-                message = msg,
-                accountColorHex = accountColorHex,
-                initiallyExpanded = isLatest,
-                allowRemoteImages = allowRemoteImages,
-                onOpenExternalUrl = onOpenExternalUrl,
-                onDecryptPgp = onDecryptPgp
+        if (latestMessage != null) {
+            item(key = "orig_latest_${latestMessage.id}") {
+                OriginalEmailMessageItem(
+                    message = latestMessage,
+                    accountColorHex = accountColorHex,
+                    initiallyExpanded = true,
+                    collapsedOlderCount = olderMessages.size,
+                    olderExpanded = olderExpanded,
+                    onToggleOlderExpanded = if (olderMessages.isNotEmpty()) {
+                        { olderExpanded = !olderExpanded }
+                    } else null,
+                    allowRemoteImages = allowRemoteImages,
+                    onOpenExternalUrl = onOpenExternalUrl,
+                    onDecryptPgp = onDecryptPgp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollapseCountPill(
+    expanded: Boolean,
+    collapsedCount: Int,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.Remove else Icons.Rounded.Add,
+                contentDescription = if (expanded) "Collapse earlier emails" else "Expand $collapsedCount earlier emails",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp)
             )
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-            )
+            if (!expanded) {
+                Text(
+                    text = "$collapsedCount",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
         }
     }
 }
@@ -147,6 +202,9 @@ private fun OriginalEmailMessageItem(
     message: EmailMessage,
     accountColorHex: Long,
     initiallyExpanded: Boolean,
+    collapsedOlderCount: Int,
+    olderExpanded: Boolean,
+    onToggleOlderExpanded: (() -> Unit)?,
     allowRemoteImages: Boolean,
     onOpenExternalUrl: (String) -> Unit,
     onDecryptPgp: (String) -> Unit
@@ -162,17 +220,17 @@ private fun OriginalEmailMessageItem(
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
     ) {
-        // Gmail-style message header row
+        // Apple Mail style message header row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { expanded = !expanded }
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             SenderAvatar(
                 name = message.senderName,
-                size = 40.dp,
+                size = 38.dp,
                 accountDotColor = Color(accountColorHex)
             )
             Spacer(Modifier.width(12.dp))
@@ -208,8 +266,8 @@ private fun OriginalEmailMessageItem(
                     ) {
                         Text(
                             text = if (message.recipientEmails.isNotBlank()) {
-                                "to ${message.recipientEmails.substringBefore(",").substringBefore("@")}"
-                            } else "to me",
+                                "To: ${message.recipientEmails.substringBefore(",").substringBefore("@")}"
+                            } else "To: Me",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -231,6 +289,15 @@ private fun OriginalEmailMessageItem(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+
+            if (onToggleOlderExpanded != null && collapsedOlderCount > 0) {
+                Spacer(Modifier.width(10.dp))
+                CollapseCountPill(
+                    expanded = olderExpanded,
+                    collapsedCount = collapsedOlderCount,
+                    onClick = onToggleOlderExpanded
+                )
             }
         }
 

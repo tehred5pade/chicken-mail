@@ -26,6 +26,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.AllInbox
 import androidx.compose.material.icons.outlined.Archive
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.outlined.Newspaper
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.StarBorder
@@ -53,7 +56,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -61,8 +63,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationDrawerItem
-import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -78,7 +78,6 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,6 +92,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -107,6 +107,7 @@ import com.chicken.mail.ui.components.SenderAvatar
 import com.chicken.mail.ui.components.TimePresetDialog
 import com.chicken.mail.ui.components.UndoSendBanner
 import com.chicken.mail.ui.components.formatRelativeTimestamp
+import com.chicken.mail.ui.theme.AppleColors
 import com.chicken.mail.ui.viewmodel.InboxFilter
 import com.chicken.mail.ui.viewmodel.MailViewModel
 import kotlinx.coroutines.launch
@@ -141,7 +142,6 @@ fun InboxScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    val expandFab by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
     var showEditSidebarDialog by remember { mutableStateOf(false) }
     var showEmptyTrashDialog by remember { mutableStateOf(false) }
     var snoozeTargetThreadId by remember { mutableStateOf<String?>(null) }
@@ -211,6 +211,7 @@ fun InboxScreen(
         }
     ) {
         Scaffold(
+            containerColor = MaterialTheme.colorScheme.surface,
             snackbarHost = {
                 Column {
                     UndoSendBanner(pending = pendingUndo, onUndo = viewModel::cancelPendingUndoSend)
@@ -224,36 +225,37 @@ fun InboxScreen(
                         .background(MaterialTheme.colorScheme.surface)
                         .statusBarsPadding()
                 ) {
-                    GmailPillSearchBar(
+                    AppleMailInboxHeader(
+                        title = filterDisplayTitle(filter, accounts),
                         query = searchQuery,
                         onQueryChange = viewModel::updateSearchQuery,
-                        onMenuClick = { scope.launch { drawerState.open() } }
+                        onMailboxesClick = { scope.launch { drawerState.open() } }
                     )
 
                     val latestRelease = updateState.availableRelease
                     if (com.chicken.mail.BuildConfig.ENABLE_SELF_UPDATER && latestRelease != null && searchQuery.isBlank()) {
                         Surface(
                             onClick = viewModel::openUpdateDialog,
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 4.dp)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "${latestRelease.title} is available on GitHub",
+                                    text = "${latestRelease.title} is available",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
                                     text = "Update",
                                     style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
@@ -263,33 +265,33 @@ fun InboxScreen(
                     if (filter == InboxFilter.Folder(MailFolder.TRASH) && searchQuery.isBlank() && threads.isNotEmpty()) {
                         Surface(
                             onClick = { showEmptyTrashDialog = true },
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 4.dp)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
                                     Icons.Outlined.Delete,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.size(18.dp)
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(17.dp)
                                 )
-                                Spacer(Modifier.width(10.dp))
+                                Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = "${threads.size} conversation(s) in Trash",
+                                    text = "${threads.size} in Trash",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
                                     text = "Clear Trash",
                                     style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.error
                                 )
                             }
@@ -299,49 +301,51 @@ fun InboxScreen(
                     if (screenerCount > 0 && filter == InboxFilter.UnifiedInbox && searchQuery.isBlank()) {
                         Surface(
                             onClick = onOpenScreener,
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 4.dp)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
                                     Icons.Outlined.VerifiedUser,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.size(18.dp)
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(17.dp)
                                 )
-                                Spacer(Modifier.width(10.dp))
+                                Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = "$screenerCount new sender(s) waiting in Screener",
+                                    text = "$screenerCount new sender(s) in Screener",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
                                     text = "Review",
                                     style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
                         }
                     }
+
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    )
                 }
             },
-            floatingActionButton = {
-                ExtendedFloatingActionButton(
-                    onClick = onOpenCompose,
-                    expanded = expandFab,
-                    shape = RoundedCornerShape(16.dp),
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    icon = { Icon(Icons.Outlined.Edit, contentDescription = "Compose") },
-                    text = { Text("Compose", fontWeight = FontWeight.Medium) }
+            bottomBar = {
+                AppleMailBottomBar(
+                    isRefreshing = isRefreshing,
+                    unreadCount = unreadCount,
+                    totalCount = threads.size,
+                    onCompose = onOpenCompose
                 )
             }
         ) { innerPadding ->
@@ -362,37 +366,27 @@ fun InboxScreen(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 96.dp)
+                        contentPadding = PaddingValues(bottom = 16.dp)
                     ) {
-                        item(key = "section_header") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = if (searchQuery.isNotBlank()) {
-                                        "SEARCH RESULTS (${threads.size})"
-                                    } else {
-                                        filterDisplayTitle(filter, accounts).uppercase()
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                if (searchQuery.isNotBlank()) {
+                        if (searchQuery.isNotBlank()) {
+                            item(key = "section_header") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
                                     Text(
-                                        text = "$totalLoadedMessages emails loaded",
+                                        text = "${threads.size} Result${if (threads.size == 1) "" else "s"}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "$totalLoadedMessages loaded",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                } else if (filter == InboxFilter.UnifiedInbox && unreadCount > 0) {
-                                    Text(
-                                        text = "$unreadCount unread",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary
                                     )
                                 }
                             }
@@ -527,57 +521,163 @@ fun InboxScreen(
 }
 
 @Composable
-private fun GmailPillSearchBar(
+private fun AppleMailInboxHeader(
+    title: String,
     query: String,
     onQueryChange: (String) -> Unit,
-    onMenuClick: () -> Unit
+    onMailboxesClick: () -> Unit
 ) {
-    Surface(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(26.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 2.dp
+            .padding(horizontal = 16.dp)
+            .padding(top = 6.dp, bottom = 8.dp)
     ) {
+        // Classic Apple Mail top-left "< Mailboxes" blue navigation button
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onMailboxesClick)
+                .padding(end = 8.dp, top = 2.dp, bottom = 2.dp)
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                contentDescription = "Open Mailboxes",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(26.dp)
+            )
+            Text(
+                text = "Mailboxes",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        Spacer(Modifier.height(2.dp))
+
+        // Apple iOS Large Bold Title
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        // Compact iOS rounded-rectangle Search bar
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "Search",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f))
+                            .clickable { onQueryChange("") },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Clear search",
+                            tint = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppleMailBottomBar(
+    isRefreshing: Boolean,
+    unreadCount: Int,
+    totalCount: Int,
+    onCompose: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .navigationBarsPadding()
+    ) {
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .height(48.dp)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(onClick = onMenuClick) {
+            Spacer(Modifier.width(40.dp))
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = if (isRefreshing) "Checking for Mail..." else "Updated Just Now",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = if (unreadCount > 0) "$unreadCount Unread" else "$totalCount Messages",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            IconButton(
+                onClick = onCompose,
+                modifier = Modifier.size(40.dp)
+            ) {
                 Icon(
-                    imageVector = Icons.Outlined.Menu,
-                    contentDescription = "Open navigation menu",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    imageVector = Icons.Outlined.Edit,
+                    contentDescription = "Compose",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
                 )
-            }
-
-            Box(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                if (query.isEmpty()) {
-                    Text(
-                        text = "Search in Chicken mail",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                        color = MaterialTheme.colorScheme.onSurface
-                    ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            if (query.isNotEmpty()) {
-                IconButton(onClick = { onQueryChange("") }) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Clear search")
-                }
             }
         }
     }
@@ -625,9 +725,9 @@ private fun SwipeableEmailRow(
             val bgColor by animateColorAsState(
                 targetValue = when (activeAction) {
                     SwipeAction.DELETE -> MaterialTheme.colorScheme.error
-                    SwipeAction.ARCHIVE -> Color(0xFF188038)
-                    SwipeAction.SNOOZE -> Color(0xFFE37400)
-                    SwipeAction.FLAG -> Color(0xFFF4B400)
+                    SwipeAction.ARCHIVE -> AppleColors.SystemPurpleLight
+                    SwipeAction.SNOOZE -> AppleColors.SystemIndigo
+                    SwipeAction.FLAG -> AppleColors.SystemOrangeLight
                     SwipeAction.TOGGLE_READ -> MaterialTheme.colorScheme.primary
                     SwipeAction.NONE -> Color.Transparent
                 },
@@ -831,8 +931,8 @@ private fun EmailListRow(
                         Icon(
                             imageVector = Icons.Rounded.Star,
                             contentDescription = "Starred",
-                            tint = Color(0xFFF4B400),
-                            modifier = Modifier.size(21.dp)
+                            tint = AppleColors.SystemOrangeLight,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -840,7 +940,8 @@ private fun EmailListRow(
 
             HorizontalDivider(
                 thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                modifier = Modifier.padding(start = 70.dp)
             )
         }
     }
@@ -854,12 +955,11 @@ private fun SearchLoadMoreCard(
     onLoadMore: (Int) -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 1.dp,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -903,6 +1003,7 @@ private fun SearchLoadMoreCard(
                     listOf(100, 500, 1000).forEach { count ->
                         FilledTonalButton(
                             onClick = { onLoadMore(count) },
+                            shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             modifier = Modifier.weight(1f)
                         ) {
@@ -937,15 +1038,46 @@ private fun ChickenDrawerContent(
 ) {
     fun isShown(item: SidebarItem): Boolean = item.name !in hiddenSidebarItems
 
-    ModalDrawerSheet(modifier = Modifier.width(304.dp)) {
+    val mailboxRows = buildList<Triple<String, Pair<ImageVector, Color>, Pair<Int, Pair<Boolean, () -> Unit>>>> {
+        if (isShown(SidebarItem.ALL_INBOXES)) {
+            add(Triple("All Inboxes", Icons.Outlined.AllInbox to MaterialTheme.colorScheme.primary, unreadCount to ((selectedFilter == InboxFilter.UnifiedInbox) to { onSelectFilter(InboxFilter.UnifiedInbox) })))
+        }
+        if (isShown(SidebarItem.FLAGGED)) {
+            add(Triple("Flagged", Icons.Rounded.Star to AppleColors.SystemOrangeLight, 0 to ((selectedFilter == InboxFilter.Flagged) to { onSelectFilter(InboxFilter.Flagged) })))
+        }
+        if (isShown(SidebarItem.SCREENER)) {
+            add(Triple("Sender Screener", Icons.Outlined.VerifiedUser to AppleColors.SystemGreenLight, screenerCount to (false to onOpenScreener)))
+        }
+        if (isShown(SidebarItem.NEWSLETTERS)) {
+            add(Triple("Newsletters & Feeds", Icons.Outlined.Newspaper to AppleColors.SystemIndigo, newsletterCount to ((selectedFilter == InboxFilter.Folder(MailFolder.NEWSLETTERS)) to { onSelectFilter(InboxFilter.Folder(MailFolder.NEWSLETTERS)) })))
+        }
+        if (isShown(SidebarItem.SNOOZED)) {
+            add(Triple("Snoozed", Icons.Outlined.Schedule to AppleColors.SystemPurpleLight, snoozedCount to ((selectedFilter == InboxFilter.Folder(MailFolder.SNOOZED)) to { onSelectFilter(InboxFilter.Folder(MailFolder.SNOOZED)) })))
+        }
+        if (isShown(SidebarItem.SENT)) {
+            add(Triple("Sent", Icons.AutoMirrored.Outlined.Send to MaterialTheme.colorScheme.primary, 0 to ((selectedFilter == InboxFilter.Folder(MailFolder.SENT)) to { onSelectFilter(InboxFilter.Folder(MailFolder.SENT)) })))
+        }
+        if (isShown(SidebarItem.ARCHIVE)) {
+            add(Triple("Archive", Icons.Outlined.Archive to MaterialTheme.colorScheme.primary, 0 to ((selectedFilter == InboxFilter.Folder(MailFolder.ARCHIVE)) to { onSelectFilter(InboxFilter.Folder(MailFolder.ARCHIVE)) })))
+        }
+        if (isShown(SidebarItem.TRASH)) {
+            add(Triple("Trash", Icons.Outlined.Delete to MaterialTheme.colorScheme.error, 0 to ((selectedFilter == InboxFilter.Folder(MailFolder.TRASH)) to { onSelectFilter(InboxFilter.Folder(MailFolder.TRASH)) })))
+        }
+    }
+
+    ModalDrawerSheet(
+        modifier = Modifier.width(310.dp),
+        drawerContainerColor = MaterialTheme.colorScheme.surface
+    ) {
+        // Apple Mailboxes top bar with blue "Edit" button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 14.dp),
+                .padding(start = 18.dp, end = 14.dp, top = 16.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ChickenLogo(size = 44.dp)
-            Spacer(Modifier.width(12.dp))
+            ChickenLogo(size = 38.dp)
+            Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Chicken",
@@ -954,179 +1086,223 @@ private fun ChickenDrawerContent(
                 )
                 Text(
                     text = "SMS-style emails",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(onClick = onEditSidebar) {
-                Icon(
-                    imageVector = Icons.Outlined.Tune,
-                    contentDescription = "Edit sidebar",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+            TextButton(onClick = onEditSidebar) {
+                Text(
+                    text = "Edit",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
         }
-
-        HorizontalDivider(modifier = Modifier.padding(bottom = 6.dp))
 
         Column(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
-                .padding(bottom = 20.dp)
+                .padding(horizontal = 14.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            if (isShown(SidebarItem.ALL_INBOXES)) {
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Outlined.AllInbox, contentDescription = null) },
-                    label = { Text("All Inboxes", fontWeight = FontWeight.Medium) },
-                    badge = { if (unreadCount > 0) Text("$unreadCount") },
-                    selected = selectedFilter == InboxFilter.UnifiedInbox,
-                    onClick = { onSelectFilter(InboxFilter.UnifiedInbox) },
-                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-                )
+            // Mailboxes grouped iOS card
+            if (mailboxRows.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        mailboxRows.forEachIndexed { idx, (label, iconPair, statePair) ->
+                            val (icon, tint) = iconPair
+                            val (count, clickPair) = statePair
+                            val (selected, onClick) = clickPair
+                            AppleMailboxRow(
+                                label = label,
+                                icon = icon,
+                                iconTint = tint,
+                                count = count,
+                                selected = selected,
+                                onClick = onClick
+                            )
+                            if (idx < mailboxRows.lastIndex) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier.padding(start = 46.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
-            if (isShown(SidebarItem.SCREENER)) {
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Outlined.VerifiedUser, contentDescription = null) },
-                    label = { Text("Sender Screener") },
-                    badge = { if (screenerCount > 0) Text("$screenerCount") },
-                    selected = false,
-                    onClick = onOpenScreener,
-                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+            // Accounts grouped iOS card (always shown — cannot be hidden)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "ACCOUNTS",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 12.dp)
                 )
-            }
-
-            if (isShown(SidebarItem.NEWSLETTERS)) {
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Outlined.Newspaper, contentDescription = null) },
-                    label = { Text("Newsletters & Feeds") },
-                    badge = { if (newsletterCount > 0) Text("$newsletterCount") },
-                    selected = selectedFilter == InboxFilter.Folder(MailFolder.NEWSLETTERS),
-                    onClick = { onSelectFilter(InboxFilter.Folder(MailFolder.NEWSLETTERS)) },
-                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-                )
-            }
-
-            if (isShown(SidebarItem.SNOOZED)) {
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Outlined.Schedule, contentDescription = null) },
-                    label = { Text("Snoozed") },
-                    badge = { if (snoozedCount > 0) Text("$snoozedCount") },
-                    selected = selectedFilter == InboxFilter.Folder(MailFolder.SNOOZED),
-                    onClick = { onSelectFilter(InboxFilter.Folder(MailFolder.SNOOZED)) },
-                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-                )
-            }
-
-            if (isShown(SidebarItem.FLAGGED)) {
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Rounded.Star, contentDescription = null) },
-                    label = { Text("Flagged / Starred") },
-                    selected = selectedFilter == InboxFilter.Flagged,
-                    onClick = { onSelectFilter(InboxFilter.Flagged) },
-                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-                )
-            }
-
-            if (isShown(SidebarItem.SENT)) {
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null) },
-                    label = { Text("Sent") },
-                    selected = selectedFilter == InboxFilter.Folder(MailFolder.SENT),
-                    onClick = { onSelectFilter(InboxFilter.Folder(MailFolder.SENT)) },
-                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-                )
-            }
-
-            if (isShown(SidebarItem.ARCHIVE)) {
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Outlined.Archive, contentDescription = null) },
-                    label = { Text("Archive") },
-                    selected = selectedFilter == InboxFilter.Folder(MailFolder.ARCHIVE),
-                    onClick = { onSelectFilter(InboxFilter.Folder(MailFolder.ARCHIVE)) },
-                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-                )
-            }
-
-            if (isShown(SidebarItem.TRASH)) {
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Outlined.Delete, contentDescription = null) },
-                    label = { Text("Trash") },
-                    selected = selectedFilter == InboxFilter.Folder(MailFolder.TRASH),
-                    onClick = { onSelectFilter(InboxFilter.Folder(MailFolder.TRASH)) },
-                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-                )
-            }
-
-            // Accounts section — always shown (cannot be hidden)
-            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-
-            Text(
-                text = "ACCOUNTS",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp)
-            )
-
-            accounts.forEach { account ->
-                NavigationDrawerItem(
-                    icon = {
-                        Box(
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clip(CircleShape)
-                                .background(Color(account.colorHex))
-                        )
-                    },
-                    label = {
-                        Column {
-                            Text(account.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                account.emailAddress,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        accounts.forEachIndexed { idx, account ->
+                            val selected = selectedFilter == InboxFilter.SingleAccount(account.id)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                        else Color.Transparent
+                                    )
+                                    .clickable { onSelectFilter(InboxFilter.SingleAccount(account.id)) }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(account.colorHex))
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = account.displayName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = account.emailAddress,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.padding(start = 38.dp)
                             )
                         }
-                    },
-                    selected = selectedFilter == InboxFilter.SingleAccount(account.id),
-                    onClick = { onSelectFilter(InboxFilter.SingleAccount(account.id)) },
-                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-                )
+                        AppleMailboxRow(
+                            label = "Add Account",
+                            icon = Icons.Outlined.PersonAdd,
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            count = 0,
+                            selected = false,
+                            onClick = onAddAccount
+                        )
+                    }
+                }
             }
 
-            NavigationDrawerItem(
-                icon = { Icon(Icons.Outlined.PersonAdd, contentDescription = null) },
-                label = { Text("Add email account") },
-                selected = false,
-                onClick = onAddAccount,
-                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-            )
-
-            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-
-            if (isShown(SidebarItem.TEST_NOTIFICATION)) {
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Outlined.NotificationsActive, contentDescription = null) },
-                    label = { Text("Test push notification") },
-                    selected = false,
-                    onClick = onTestNotification,
-                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-                )
+            // Settings & Tools grouped iOS card (Settings always shown — cannot be hidden)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column {
+                    if (isShown(SidebarItem.TEST_NOTIFICATION)) {
+                        AppleMailboxRow(
+                            label = "Test Push Notification",
+                            icon = Icons.Outlined.NotificationsActive,
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            count = 0,
+                            selected = false,
+                            onClick = onTestNotification
+                        )
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.padding(start = 46.dp)
+                        )
+                    }
+                    AppleMailboxRow(
+                        label = "Settings",
+                        icon = Icons.Outlined.Settings,
+                        iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        count = 0,
+                        selected = false,
+                        onClick = onOpenSettings
+                    )
+                }
             }
-
-            // Settings — always shown (cannot be hidden)
-            NavigationDrawerItem(
-                icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
-                label = { Text("Settings") },
-                selected = false,
-                onClick = onOpenSettings,
-                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-            )
         }
+    }
+}
+
+@Composable
+private fun AppleMailboxRow(
+    label: String,
+    icon: ImageVector,
+    iconTint: Color,
+    count: Int,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                else Color.Transparent
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (count > 0) {
+            Text(
+                text = "$count",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.width(4.dp))
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+            modifier = Modifier.size(18.dp)
+        )
     }
 }
 
