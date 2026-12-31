@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 data class SyncSummary(
@@ -197,139 +198,141 @@ class MailRepository(
         account: EmailAccount,
         settings: com.chicken.mail.data.model.AppSettings,
         notifyNewMail: Boolean
-    ): SyncSummary = mutexFor(account.id).withLock {
-        val client = when (account.providerType) {
-            ProviderType.GMAIL_OAUTH -> gmailApiClient
-            ProviderType.IMAP_SMTP -> imapSmtpClient
-            ProviderType.DEMO -> return@withLock SyncSummary(0)
-        }
-
-        // 1. Push any queued local actions (Mark Read, Star, Trash, Archive) to the server FIRST
-        // so server sync never reverts an email you already opened or deleted.
-        flushPendingActionsLocked(account)
-
-        // Any action that still couldn't be pushed (e.g. transient server error) remains protected locally.
-        val remainingPending = dao.getPendingSyncActionsForAccount(account.id)
-        val pendingReadByThread = remainingPending
-            .filter { it.actionType == PendingSyncActionType.SET_READ }
-            .associate { it.threadId to it.boolValue }
-        val pendingFlagByThread = remainingPending
-            .filter { it.actionType == PendingSyncActionType.SET_FLAGGED }
-            .associate { it.threadId to it.boolValue }
-        val pendingFolderByThread = remainingPending
-            .mapNotNull { act ->
-                when (act.actionType) {
-                    PendingSyncActionType.MOVE_TRASH -> act.threadId to MailFolder.TRASH
-                    PendingSyncActionType.ARCHIVE -> act.threadId to MailFolder.ARCHIVE
-                    else -> null
-                }
+    ): SyncSummary = withTimeoutOrNull(25_000L) {
+        mutexFor(account.id).withLock {
+            val client = when (account.providerType) {
+                ProviderType.GMAIL_OAUTH -> gmailApiClient
+                ProviderType.IMAP_SMTP -> imapSmtpClient
+                ProviderType.DEMO -> return@withLock SyncSummary(0)
             }
-            .toMap()
 
-        val existingIds = dao.getExistingMessageIds(account.id).toSet()
-        val cachedIds = dao.getCachedMessageIds(account.id).toSet()
-        val notifiedIds = dao.getNotifiedMessageIds().toSet()
-        val result = client.syncRecentMail(
-            account = account,
-            maxThreads = 25,
-            skipMessageIds = cachedIds,
-            offsetFromNewest = 0
-        )
-        if (result.error != null) {
-            return@withLock SyncSummary(0, listOf("${account.emailAddress}: ${result.error}"))
-        }
+            // 1. Push any queued local actions (Mark Read, Star, Trash, Archive) to the server FIRST
+            // so server sync never reverts an email you already opened or deleted.
+            flushPendingActionsLocked(account)
 
-        if (!result.nextPageToken.isNullOrBlank() && !gmailNextPageByAccount.containsKey(account.id)) {
-            gmailNextPageByAccount[account.id] = result.nextPageToken
-        }
-
-        // Fast-path flag refresh & IMAP UID backfill for cached messages without re-downloading MIME bodies
-        if (result.flagUpdates.isNotEmpty()) {
-            val byThread = result.flagUpdates.groupBy { it.threadId }
-            byThread.forEach { (threadId, updates) ->
-                val pendingRead = pendingReadByThread[threadId]
-                val pendingFlag = pendingFlagByThread[threadId]
-                val effectiveUnread = if (pendingRead != null) !pendingRead else updates.any { !it.isRead }
-                val effectiveFlagged = pendingFlag ?: updates.any { it.isFlagged }
-                dao.updateThreadFlags(threadId, isUnread = effectiveUnread, isFlagged = effectiveFlagged)
-                updates.forEach { u ->
-                    val effectiveMsgRead = pendingRead ?: u.isRead
-                    dao.updateMessageReadAndUid(u.messageId, effectiveMsgRead, u.imapUid)
+            // Any action that still couldn't be pushed (e.g. transient server error) remains protected locally.
+            val remainingPending = dao.getPendingSyncActionsForAccount(account.id)
+            val pendingReadByThread = remainingPending
+                .filter { it.actionType == PendingSyncActionType.SET_READ }
+                .associate { it.threadId to it.boolValue }
+            val pendingFlagByThread = remainingPending
+                .filter { it.actionType == PendingSyncActionType.SET_FLAGGED }
+                .associate { it.threadId to it.boolValue }
+            val pendingFolderByThread = remainingPending
+                .mapNotNull { act ->
+                    when (act.actionType) {
+                        PendingSyncActionType.MOVE_TRASH -> act.threadId to MailFolder.TRASH
+                        PendingSyncActionType.ARCHIVE -> act.threadId to MailFolder.ARCHIVE
+                        else -> null
+                    }
                 }
-                if (!effectiveUnread) {
-                    notificationManager.cancelThreadNotification(threadId)
-                }
-            }
-        }
+                .toMap()
 
-        val routedThreads = result.threads.map { incoming ->
-            routeIncomingThread(
-                incoming = incoming,
-                screenerEnabled = settings.senderScreenerEnabled,
-                autoBundleNewsletters = settings.autoBundleNewsletters,
-                pendingReadByThread = pendingReadByThread,
-                pendingFlagByThread = pendingFlagByThread,
-                pendingFolderByThread = pendingFolderByThread
+            val existingIds = dao.getExistingMessageIds(account.id).toSet()
+            val cachedIds = dao.getCachedMessageIds(account.id).toSet()
+            val notifiedIds = dao.getNotifiedMessageIds().toSet()
+            val result = client.syncRecentMail(
+                account = account,
+                maxThreads = 25,
+                skipMessageIds = cachedIds,
+                offsetFromNewest = 0
             )
-        }
-
-        val effectiveMessages = result.messages.map { msg ->
-            val pendingRead = pendingReadByThread[msg.threadId]
-            if (pendingRead != null && msg.isRead != pendingRead) msg.copy(isRead = pendingRead) else msg
-        }
-
-        if (routedThreads.isNotEmpty()) dao.upsertThreads(routedThreads)
-        if (effectiveMessages.isNotEmpty()) dao.upsertMessages(effectiveMessages)
-
-        // Keep thread message counts accurate when new messages join an existing thread,
-        // and dismiss notifications for any thread now marked read.
-        for (thread in routedThreads) {
-            val actualCount = dao.getMessageCountForThread(thread.id)
-            if (actualCount > 0 && actualCount != thread.messageCount) {
-                dao.setThreadMessageCount(thread.id, actualCount)
+            if (result.error != null) {
+                return@withLock SyncSummary(0, listOf("${account.emailAddress}: ${result.error}"))
             }
-            if (!thread.isUnread) {
-                notificationManager.cancelThreadNotification(thread.id)
+
+            if (!result.nextPageToken.isNullOrBlank() && !gmailNextPageByAccount.containsKey(account.id)) {
+                gmailNextPageByAccount[account.id] = result.nextPageToken
             }
-        }
-        dao.updateLastSync(account.id, System.currentTimeMillis())
 
-        val brandNewIncoming = effectiveMessages.filter { msg ->
-            msg.id !in existingIds &&
-                msg.id !in notifiedIds &&
-                !msg.isFromMe &&
-                !msg.isRead &&
-                pendingReadByThread[msg.threadId] != true
-        }
+            // Fast-path flag refresh & IMAP UID backfill for cached messages without re-downloading MIME bodies
+            if (result.flagUpdates.isNotEmpty()) {
+                val byThread = result.flagUpdates.groupBy { it.threadId }
+                byThread.forEach { (threadId, updates) ->
+                    val pendingRead = pendingReadByThread[threadId]
+                    val pendingFlag = pendingFlagByThread[threadId]
+                    val effectiveUnread = if (pendingRead != null) !pendingRead else updates.any { !it.isRead }
+                    val effectiveFlagged = pendingFlag ?: updates.any { it.isFlagged }
+                    dao.updateThreadFlags(threadId, isUnread = effectiveUnread, isFlagged = effectiveFlagged)
+                    updates.forEach { u ->
+                        val effectiveMsgRead = pendingRead ?: u.isRead
+                        dao.updateMessageReadAndUid(u.messageId, effectiveMsgRead, u.imapUid)
+                    }
+                    if (!effectiveUnread) {
+                        notificationManager.cancelThreadNotification(threadId)
+                    }
+                }
+            }
 
-        if (notifyNewMail && settings.pushNotificationsEnabled && account.notificationsEnabled && brandNewIncoming.isNotEmpty()) {
-            val now = System.currentTimeMillis()
-            val newlyNotified = mutableListOf<NotifiedMessage>()
-            for (msg in brandNewIncoming.take(5)) {
-                val thread = routedThreads.firstOrNull { it.id == msg.threadId }
-                    ?: dao.getThreadById(msg.threadId)
-                    ?: continue
-                if (!thread.isUnread) continue
-                if (thread.folder == MailFolder.TRASH || thread.folder == MailFolder.SCREENER) continue
-                notificationManager.showIncomingEmailNotification(
-                    account = account,
-                    thread = thread,
-                    message = msg,
-                    settings = settings
+            val routedThreads = result.threads.map { incoming ->
+                routeIncomingThread(
+                    incoming = incoming,
+                    screenerEnabled = settings.senderScreenerEnabled,
+                    autoBundleNewsletters = settings.autoBundleNewsletters,
+                    pendingReadByThread = pendingReadByThread,
+                    pendingFlagByThread = pendingFlagByThread,
+                    pendingFolderByThread = pendingFolderByThread
                 )
-                newlyNotified += NotifiedMessage(messageId = msg.id, notifiedAtEpochMs = now)
             }
-            if (newlyNotified.isNotEmpty()) {
-                dao.upsertNotifiedMessages(newlyNotified)
-                dao.pruneOldNotifiedMessages(now - NOTIFIED_RETENTION_MS)
+
+            val effectiveMessages = result.messages.map { msg ->
+                val pendingRead = pendingReadByThread[msg.threadId]
+                if (pendingRead != null && msg.isRead != pendingRead) msg.copy(isRead = pendingRead) else msg
             }
-        } else if (brandNewIncoming.isNotEmpty()) {
-            // Even on silent refreshes, record seen messages so later background syncs never re-notify them
-            val now = System.currentTimeMillis()
-            dao.upsertNotifiedMessages(brandNewIncoming.map { NotifiedMessage(it.id, now) })
+
+            if (routedThreads.isNotEmpty()) dao.upsertThreads(routedThreads)
+            if (effectiveMessages.isNotEmpty()) dao.upsertMessages(effectiveMessages)
+
+            // Keep thread message counts accurate when new messages join an existing thread,
+            // and dismiss notifications for any thread now marked read.
+            for (thread in routedThreads) {
+                val actualCount = dao.getMessageCountForThread(thread.id)
+                if (actualCount > 0 && actualCount != thread.messageCount) {
+                    dao.setThreadMessageCount(thread.id, actualCount)
+                }
+                if (!thread.isUnread) {
+                    notificationManager.cancelThreadNotification(thread.id)
+                }
+            }
+            dao.updateLastSync(account.id, System.currentTimeMillis())
+
+            val brandNewIncoming = effectiveMessages.filter { msg ->
+                msg.id !in existingIds &&
+                    msg.id !in notifiedIds &&
+                    !msg.isFromMe &&
+                    !msg.isRead &&
+                    pendingReadByThread[msg.threadId] != true
+            }
+
+            if (notifyNewMail && settings.pushNotificationsEnabled && account.notificationsEnabled && brandNewIncoming.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                val newlyNotified = mutableListOf<NotifiedMessage>()
+                for (msg in brandNewIncoming.take(5)) {
+                    val thread = routedThreads.firstOrNull { it.id == msg.threadId }
+                        ?: dao.getThreadById(msg.threadId)
+                        ?: continue
+                    if (!thread.isUnread) continue
+                    if (thread.folder == MailFolder.TRASH || thread.folder == MailFolder.SCREENER) continue
+                    notificationManager.showIncomingEmailNotification(
+                        account = account,
+                        thread = thread,
+                        message = msg,
+                        settings = settings
+                    )
+                    newlyNotified += NotifiedMessage(messageId = msg.id, notifiedAtEpochMs = now)
+                }
+                if (newlyNotified.isNotEmpty()) {
+                    dao.upsertNotifiedMessages(newlyNotified)
+                    dao.pruneOldNotifiedMessages(now - NOTIFIED_RETENTION_MS)
+                }
+            } else if (brandNewIncoming.isNotEmpty()) {
+                // Even on silent refreshes, record seen messages so later background syncs never re-notify them
+                val now = System.currentTimeMillis()
+                dao.upsertNotifiedMessages(brandNewIncoming.map { NotifiedMessage(it.id, now) })
+            }
+            SyncSummary(brandNewIncoming.size)
         }
-        SyncSummary(brandNewIncoming.size)
-    }
+    } ?: SyncSummary(0, listOf("${account.emailAddress}: Sync timed out — pull down to retry"))
 
     /**
      * Loads an additional [additionalCount] (e.g. 100, 500, or 1000) older emails per enabled account
@@ -845,8 +848,10 @@ class MailRepository(
     ) {
         val flushBlock: suspend () -> Unit = {
             runCatching {
-                mutexFor(account.id).withLock {
-                    flushPendingActionsLocked(account)
+                withTimeoutOrNull(15_000L) {
+                    mutexFor(account.id).withLock {
+                        flushPendingActionsLocked(account)
+                    }
                 }
             }
         }
@@ -862,38 +867,66 @@ class MailRepository(
      * Caller MUST hold [mutexFor](account.id).
      */
     private suspend fun flushPendingActionsLocked(account: EmailAccount) {
-        val client = when (account.providerType) {
-            ProviderType.GMAIL_OAUTH -> gmailApiClient
-            ProviderType.IMAP_SMTP -> imapSmtpClient
-            ProviderType.DEMO -> return
-        }
+        if (account.providerType == ProviderType.DEMO) return
         val pending = dao.getPendingSyncActionsForAccount(account.id)
         if (pending.isEmpty()) return
 
         val now = System.currentTimeMillis()
+        val liveActions = mutableListOf<Triple<PendingSyncAction, EmailThread, List<EmailMessage>>>()
         for (action in pending) {
             val thread = dao.getThreadById(action.threadId)
             if (thread == null || (now - action.createdAtEpochMs) > PENDING_ACTION_MAX_AGE_MS) {
                 dao.deletePendingSyncAction(action.id)
                 continue
             }
-            val messages = dao.getMessagesForThread(action.threadId)
-            val result = runCatching {
-                when (action.actionType) {
-                    PendingSyncActionType.SET_READ ->
-                        client.setRead(account, thread, action.boolValue, messages)
-                    PendingSyncActionType.SET_FLAGGED ->
-                        client.setFlagged(account, thread, action.boolValue, messages)
-                    PendingSyncActionType.MOVE_TRASH ->
-                        client.moveToTrash(account, thread, messages)
-                    PendingSyncActionType.ARCHIVE ->
-                        client.archiveThread(account, thread, messages)
-                }
-            }.getOrElse { Result.failure(it) }
+            liveActions += Triple(action, thread, dao.getMessagesForThread(action.threadId))
+        }
+        if (liveActions.isEmpty()) return
 
-            if (result.isSuccess) {
-                dao.deletePendingSyncAction(action.id)
+        when (account.providerType) {
+            ProviderType.IMAP_SMTP -> {
+                val batchItems = liveActions.map { (action, thread, messages) ->
+                    ImapSmtpClient.PendingImapBatchItem(
+                        actionId = action.id,
+                        actionType = action.actionType,
+                        boolValue = action.boolValue,
+                        thread = thread,
+                        threadMessages = messages
+                    )
+                }
+                val succeededIds = withTimeoutOrNull(12_000L) {
+                    imapSmtpClient.applyPendingActionsBatch(account, batchItems)
+                }.orEmpty()
+                for (id in succeededIds) {
+                    dao.deletePendingSyncAction(id)
+                }
             }
+            ProviderType.GMAIL_OAUTH -> {
+                withTimeoutOrNull(12_000L) {
+                    for ((action, thread, messages) in liveActions) {
+                        val result = runCatching {
+                            when (action.actionType) {
+                                PendingSyncActionType.SET_READ ->
+                                    gmailApiClient.setRead(account, thread, action.boolValue, messages)
+                                PendingSyncActionType.SET_FLAGGED ->
+                                    gmailApiClient.setFlagged(account, thread, action.boolValue, messages)
+                                PendingSyncActionType.MOVE_TRASH ->
+                                    gmailApiClient.moveToTrash(account, thread, messages)
+                                PendingSyncActionType.ARCHIVE ->
+                                    gmailApiClient.archiveThread(account, thread, messages)
+                            }
+                        }.getOrElse { Result.failure(it) }
+
+                        if (result.isSuccess) {
+                            dao.deletePendingSyncAction(action.id)
+                        } else {
+                            // Abort remaining actions on first network/auth error so sync never stalls
+                            break
+                        }
+                    }
+                }
+            }
+            ProviderType.DEMO -> return
         }
     }
 

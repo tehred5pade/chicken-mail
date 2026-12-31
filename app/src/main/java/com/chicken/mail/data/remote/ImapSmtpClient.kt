@@ -702,17 +702,129 @@ class ImapSmtpClient(
         return matchedBySeq.values.toTypedArray()
     }
 
+    data class PendingImapBatchItem(
+        val actionId: String,
+        val actionType: com.chicken.mail.data.model.PendingSyncActionType,
+        val boolValue: Boolean,
+        val thread: EmailThread,
+        val threadMessages: List<EmailMessage>
+    )
+
+    /**
+     * Applies all queued Read/Star/Archive/Trash actions for [account] over ONE single IMAP
+     * connection so refreshing never opens N back-to-back connections or stalls on mobile networks.
+     * Returns the set of [PendingImapBatchItem.actionId]s confirmed on the server.
+     */
+    suspend fun applyPendingActionsBatch(
+        account: EmailAccount,
+        items: List<PendingImapBatchItem>
+    ): Set<String> = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) return@withContext emptySet()
+        val password = credentialStore.getPassword(account.id) ?: return@withContext emptySet()
+        if (account.imapHost.isBlank()) return@withContext emptySet()
+
+        val succeeded = mutableSetOf<String>()
+        var store: javax.mail.Store? = null
+        var inbox: Folder? = null
+        try {
+            store = openConnectedStore(
+                host = account.imapHost,
+                port = account.imapPort,
+                emailAddress = account.emailAddress,
+                password = password,
+                useSsl = account.useSsl,
+                maxAttempts = 1
+            )
+            inbox = store.getFolder("INBOX")
+            inbox.open(Folder.READ_WRITE)
+
+            val isGmail = account.imapHost.contains("gmail.com", ignoreCase = true)
+            var needsExpunge = false
+            var cachedTrashFolder: Folder? = null
+            var trashLookedUp = false
+            var cachedArchiveFolder: Folder? = null
+            var archiveLookedUp = false
+
+            for (item in items) {
+                val ok = runCatching {
+                    val matched = findMatchingMessages(inbox, item.thread, item.threadMessages)
+                    if (matched.isNotEmpty()) {
+                        when (item.actionType) {
+                            com.chicken.mail.data.model.PendingSyncActionType.SET_READ -> {
+                                inbox.setFlags(matched, Flags(Flags.Flag.SEEN), item.boolValue)
+                            }
+                            com.chicken.mail.data.model.PendingSyncActionType.SET_FLAGGED -> {
+                                inbox.setFlags(matched, Flags(Flags.Flag.FLAGGED), item.boolValue)
+                            }
+                            com.chicken.mail.data.model.PendingSyncActionType.MOVE_TRASH -> {
+                                if (!trashLookedUp) {
+                                    trashLookedUp = true
+                                    cachedTrashFolder = listOf(
+                                        "[Gmail]/Trash", "Trash", "Deleted Items", "Deleted Messages", "INBOX.Trash"
+                                    ).firstNotNullOfOrNull { name ->
+                                        runCatching {
+                                            val f = store.getFolder(name)
+                                            if (f.exists()) f else null
+                                        }.getOrNull()
+                                    }
+                                }
+                                if (cachedTrashFolder != null) {
+                                    runCatching { inbox.copyMessages(matched, cachedTrashFolder) }
+                                }
+                                inbox.setFlags(matched, Flags(Flags.Flag.DELETED), true)
+                                needsExpunge = true
+                            }
+                            com.chicken.mail.data.model.PendingSyncActionType.ARCHIVE -> {
+                                if (!isGmail && !archiveLookedUp) {
+                                    archiveLookedUp = true
+                                    cachedArchiveFolder = listOf(
+                                        "Archive", "Archives", "INBOX.Archive", "All Mail"
+                                    ).firstNotNullOfOrNull { name ->
+                                        runCatching {
+                                            val f = store.getFolder(name)
+                                            if (f.exists()) f else null
+                                        }.getOrNull()
+                                    }
+                                }
+                                if (cachedArchiveFolder != null) {
+                                    runCatching { inbox.copyMessages(matched, cachedArchiveFolder) }
+                                }
+                                inbox.setFlags(matched, Flags(Flags.Flag.DELETED), true)
+                                needsExpunge = true
+                            }
+                        }
+                    }
+                }.isSuccess
+                if (ok) succeeded += item.actionId
+            }
+
+            if (inbox.isOpen) {
+                inbox.close(needsExpunge)
+                inbox = null
+            }
+        } catch (_: Exception) {
+            // Abort batch immediately on connection error — remaining items stay queued for next sync
+        } finally {
+            runCatching { if (inbox?.isOpen == true) inbox.close(false) }
+            runCatching { if (store?.isConnected == true) store.close() }
+        }
+        succeeded
+    }
+
     private suspend fun openConnectedStore(
         host: String,
         port: Int,
         emailAddress: String,
         password: String,
-        useSsl: Boolean
+        useSsl: Boolean,
+        maxAttempts: Int = 2
     ): javax.mail.Store {
         var lastError: Exception? = null
         val proto = if (useSsl) "imaps" else "imap"
-        for (attempt in 0..1) {
-            val props = buildImapProps(host, port, useSsl)
+        val attempts = maxAttempts.coerceAtLeast(1)
+        for (attempt in 0 until attempts) {
+            val connectTimeoutMs = if (attempt == 0) 8_000 else 10_000
+            val props = buildImapProps(host, port, useSsl, connectTimeoutMs)
             val session = Session.getInstance(props)
             val store = session.getStore(proto)
             try {
@@ -724,21 +836,26 @@ class ImapSmtpClient(
             } catch (e: Exception) {
                 runCatching { if (store.isConnected) store.close() }
                 lastError = e
-                if (attempt == 0) {
-                    kotlinx.coroutines.delay(700L)
+                if (attempt + 1 < attempts) {
+                    kotlinx.coroutines.delay(500L)
                 }
             }
         }
         throw lastError ?: IllegalStateException("Could not connect to $host:$port")
     }
 
-    private fun buildImapProps(host: String, port: Int, useSsl: Boolean): Properties = Properties().apply {
+    private fun buildImapProps(
+        host: String,
+        port: Int,
+        useSsl: Boolean,
+        connectTimeoutMs: Int = 8_000
+    ): Properties = Properties().apply {
         val proto = if (useSsl) "imaps" else "imap"
         put("mail.store.protocol", proto)
         put("mail.$proto.host", host)
         put("mail.$proto.port", port.toString())
-        put("mail.$proto.timeout", "25000")
-        put("mail.$proto.writetimeout", "15000")
+        put("mail.$proto.connectiontimeout", connectTimeoutMs.toString())
+        put("mail.$proto.timeout", "15000")
         put("mail.$proto.fetchsize", "1048576")
         put("mail.$proto.partialfetch", "true")
         put("mail.$proto.peek", "true")
@@ -746,87 +863,10 @@ class ImapSmtpClient(
         put("mail.$proto.connectionpooltimeout", "60000")
         put("mail.$proto.ssl.checkserveridentity", "true")
         put("mail.$proto.ssl.protocols", "TLSv1.2 TLSv1.3")
-        if (useSsl) {
-            // Omit mail.imaps.connectiontimeout so Jakarta Mail invokes createSocket(host, port)
-            // on FastFailoverSslSocketFactory, which tries IPv4 + IPv6 with 5s per-IP failover.
-            put("mail.imaps.ssl.socketFactory", FastFailoverSslSocketFactory(perAddressTimeoutMs = 5_000, readTimeoutMs = 25_000))
-            put("mail.imaps.ssl.socketFactory.fallback", "false")
-        } else {
-            put("mail.imap.connectiontimeout", "15000")
+        if (!useSsl) {
             put("mail.imap.starttls.enable", "true")
             put("mail.imap.starttls.required", "true")
         }
-    }
-
-    /**
-     * Multi-IP (IPv4 + IPv6) failover SSLSocketFactory that prevents 10s hangs when a mobile
-     * carrier or Wi-Fi router stalls on a single IPv6 route for imap.gmail.com, while keeping
-     * full TLS 1.2/1.3 SNI and strict HTTPS/IMAPS hostname verification intact.
-     */
-    private class FastFailoverSslSocketFactory(
-        private val perAddressTimeoutMs: Int = 5_000,
-        private val readTimeoutMs: Int = 25_000
-    ) : javax.net.ssl.SSLSocketFactory() {
-
-        private val delegate = getDefault() as javax.net.ssl.SSLSocketFactory
-
-        override fun getDefaultCipherSuites(): Array<String> = delegate.defaultCipherSuites
-        override fun getSupportedCipherSuites(): Array<String> = delegate.supportedCipherSuites
-
-        override fun createSocket(): java.net.Socket = delegate.createSocket()
-
-        override fun createSocket(host: String, port: Int): java.net.Socket {
-            val resolved = runCatching { java.net.InetAddress.getAllByName(host).toList() }
-                .getOrElse { return delegate.createSocket(host, port) }
-            val candidates = orderAddressesForFastFailover(resolved).take(6)
-            var lastError: java.io.IOException? = null
-
-            for (addr in candidates) {
-                val raw = java.net.Socket()
-                try {
-                    raw.soTimeout = readTimeoutMs
-                    raw.connect(java.net.InetSocketAddress(addr, port), perAddressTimeoutMs)
-                    val ssl = delegate.createSocket(raw, host, port, true) as javax.net.ssl.SSLSocket
-                    val supported = ssl.supportedProtocols.filter { it == "TLSv1.3" || it == "TLSv1.2" }
-                    if (supported.isNotEmpty()) {
-                        ssl.enabledProtocols = supported.toTypedArray()
-                    }
-                    ssl.sslParameters = ssl.sslParameters.apply {
-                        endpointIdentificationAlgorithm = "HTTPS"
-                    }
-                    ssl.startHandshake()
-                    return ssl
-                } catch (e: java.io.IOException) {
-                    runCatching { raw.close() }
-                    lastError = e
-                }
-            }
-            throw lastError ?: java.io.IOException("Could not connect to $host:$port")
-        }
-
-        override fun createSocket(
-            s: java.net.Socket,
-            host: String,
-            port: Int,
-            autoClose: Boolean
-        ): java.net.Socket = delegate.createSocket(s, host, port, autoClose)
-
-        override fun createSocket(
-            host: String,
-            port: Int,
-            localHost: java.net.InetAddress,
-            localPort: Int
-        ): java.net.Socket = delegate.createSocket(host, port, localHost, localPort)
-
-        override fun createSocket(host: java.net.InetAddress, port: Int): java.net.Socket =
-            delegate.createSocket(host, port)
-
-        override fun createSocket(
-            address: java.net.InetAddress,
-            port: Int,
-            localAddress: java.net.InetAddress,
-            localPort: Int
-        ): java.net.Socket = delegate.createSocket(address, port, localAddress, localPort)
     }
 
     private data class ExtractedMime(

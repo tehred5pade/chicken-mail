@@ -171,13 +171,17 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     fun refreshNow() {
+        if (_isRefreshing.value) return
         viewModelScope.launch {
             _isRefreshing.value = true
             try {
-                repo.processDueSnoozedThreads()
-                repo.processDueScheduledMessages()
-                val summary = repo.syncAllAccounts(notifyNewMail = false)
+                val summary = kotlinx.coroutines.withTimeoutOrNull(30_000L) {
+                    repo.processDueSnoozedThreads()
+                    repo.processDueScheduledMessages()
+                    repo.syncAllAccounts(notifyNewMail = false)
+                }
                 val msg = when {
+                    summary == null -> "Sync timed out — check connection and try again"
                     summary.errors.isNotEmpty() -> summary.errors.first()
                     summary.newMessageCount > 0 -> "Synced ${summary.newMessageCount} new message(s)"
                     else -> "All inboxes up to date"

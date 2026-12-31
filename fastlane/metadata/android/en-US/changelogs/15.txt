@@ -1,0 +1,3 @@
+- Fixed "Checking for Mail" getting stuck indefinitely on IMAP accounts (restored explicit IMAP connection timeouts in Jakarta Mail so sockets never wait forever)
+- Batched queued Read, Star, Archive, and Delete actions over a single IMAP connection instead of opening separate connections per action
+- Added hard timeout guards across pending-action flushes, per-account sync, and manual pull-to-refresh so checking mail always completes cleanly
