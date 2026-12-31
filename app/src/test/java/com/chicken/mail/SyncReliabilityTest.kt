@@ -57,4 +57,15 @@ class SyncReliabilityTest {
             ImapSmtpClient.normalizeMessageId("msg-42@example.com")
         )
     }
+
+    @Test
+    fun orderAddressesForFastFailover_interleavesIpv4FirstThenIpv6() {
+        val v6a = java.net.InetAddress.getByName("2607:f8b0:4005:80b::2005")
+        val v6b = java.net.InetAddress.getByName("2607:f8b0:4005:80b::2006")
+        val v4a = java.net.InetAddress.getByName("142.250.190.109")
+        val v4b = java.net.InetAddress.getByName("142.250.190.110")
+
+        val ordered = ImapSmtpClient.orderAddressesForFastFailover(listOf(v6a, v6b, v4a, v4b))
+        assertEquals(listOf(v4a, v6a, v4b, v6b), ordered)
+    }
 }

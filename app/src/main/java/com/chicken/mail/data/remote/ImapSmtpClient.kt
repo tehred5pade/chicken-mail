@@ -40,16 +40,14 @@ class ImapSmtpClient(
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val cleanPassword = normalizePassword(password, imapHost)
         runCatching {
-            val props = buildImapProps(imapHost, imapPort, useSsl)
-            val session = Session.getInstance(props)
-            val store = session.getStore(if (useSsl) "imaps" else "imap")
+            val store = openConnectedStore(imapHost, imapPort, emailAddress.trim(), cleanPassword, useSsl)
+            var inbox: Folder? = null
             try {
-                store.connect(imapHost, imapPort, emailAddress.trim(), cleanPassword)
-                val inbox = store.getFolder("INBOX")
+                inbox = store.getFolder("INBOX")
                 inbox.open(Folder.READ_ONLY)
-                inbox.close(false)
             } finally {
-                if (store.isConnected) store.close()
+                runCatching { if (inbox?.isOpen == true) inbox.close(false) }
+                runCatching { if (store.isConnected) store.close() }
             }
         }
     }
@@ -68,26 +66,27 @@ class ImapSmtpClient(
                 "Missing password for ${account.emailAddress}."
             )
 
+        var store: javax.mail.Store? = null
+        var inbox: Folder? = null
         try {
-            val props = buildImapProps(account.imapHost, account.imapPort, account.useSsl)
-            val session = Session.getInstance(props)
-            val store = session.getStore(if (account.useSsl) "imaps" else "imap")
-            store.connect(account.imapHost, account.imapPort, account.emailAddress, password)
+            store = openConnectedStore(
+                host = account.imapHost,
+                port = account.imapPort,
+                emailAddress = account.emailAddress,
+                password = password,
+                useSsl = account.useSsl
+            )
 
-            val inbox = store.getFolder("INBOX")
+            inbox = store.getFolder("INBOX")
             inbox.open(Folder.READ_ONLY)
 
             val total = inbox.messageCount
             if (total == 0) {
-                inbox.close(false)
-                store.close()
                 return@withContext SyncResult(emptyList(), emptyList(), totalServerMessages = 0, hasMoreOnServer = false)
             }
 
             val end = (total - offsetFromNewest).coerceAtLeast(0)
             if (end < 1) {
-                inbox.close(false)
-                store.close()
                 return@withContext SyncResult(emptyList(), emptyList(), totalServerMessages = total, hasMoreOnServer = false)
             }
 
@@ -139,8 +138,6 @@ class ImapSmtpClient(
 
             // Fast path: nothing new to download!
             if (missingMessageNumbers.isEmpty()) {
-                inbox.close(false)
-                store.close()
                 return@withContext SyncResult(
                     threads = emptyList(),
                     messages = emptyList(),
@@ -153,8 +150,10 @@ class ImapSmtpClient(
             val isBulkBackfill = maxThreads >= 80
             val parsedItems: List<ParsedImapMessage> = if (missingMessageNumbers.size >= 40) {
                 // Close primary folder and fetch missing bodies across up to 3 parallel IMAP connections
-                inbox.close(false)
-                store.close()
+                runCatching { inbox.close(false) }
+                inbox = null
+                runCatching { store.close() }
+                store = null
                 fetchMessageBodiesInParallel(
                     account = account,
                     password = password,
@@ -167,12 +166,9 @@ class ImapSmtpClient(
                     add(javax.mail.FetchProfile.Item.CONTENT_INFO)
                 }
                 inbox.fetch(missingMessagesOnPrimary.toTypedArray(), contentFp)
-                val list = missingMessagesOnPrimary.mapNotNull { msg ->
+                missingMessagesOnPrimary.mapNotNull { msg ->
                     runCatching { parseImapMessage(msg, account, skipDiskImages = isBulkBackfill) }.getOrNull()
                 }
-                inbox.close(false)
-                store.close()
-                list
             }
 
             val (threads, allMessages) = buildThreadsFromParsed(account, parsedItems)
@@ -184,7 +180,16 @@ class ImapSmtpClient(
                 hasMoreOnServer = hasMore
             )
         } catch (e: Exception) {
-            SyncResult(emptyList(), emptyList(), "IMAP sync failed: ${e.localizedMessage}")
+            val detail = e.localizedMessage.orEmpty()
+            val friendly = if (detail.contains("timeout", ignoreCase = true) || detail.contains("Couldn't connect", ignoreCase = true)) {
+                "Couldn't reach ${account.imapHost} — pull down to retry"
+            } else {
+                "IMAP sync failed: $detail"
+            }
+            SyncResult(emptyList(), emptyList(), friendly)
+        } finally {
+            runCatching { if (inbox?.isOpen == true) inbox.close(false) }
+            runCatching { if (store?.isConnected == true) store.close() }
         }
     }
 
@@ -206,13 +211,18 @@ class ImapSmtpClient(
         val chunks = messageNumbers.chunked(chunkSize)
         chunks.map { chunk ->
             async(Dispatchers.IO) {
-                val props = buildImapProps(account.imapHost, account.imapPort, account.useSsl)
-                val session = Session.getInstance(props)
-                val store = session.getStore(if (account.useSsl) "imaps" else "imap")
                 val results = mutableListOf<ParsedImapMessage>()
+                var store: javax.mail.Store? = null
+                var folder: Folder? = null
                 try {
-                    store.connect(account.imapHost, account.imapPort, account.emailAddress, password)
-                    val folder = store.getFolder("INBOX")
+                    store = openConnectedStore(
+                        host = account.imapHost,
+                        port = account.imapPort,
+                        emailAddress = account.emailAddress,
+                        password = password,
+                        useSsl = account.useSsl
+                    )
+                    folder = store.getFolder("INBOX")
                     folder.open(Folder.READ_ONLY)
                     val msgs = folder.getMessages(chunk.toIntArray())
                     val fp = javax.mail.FetchProfile().apply {
@@ -230,9 +240,9 @@ class ImapSmtpClient(
                             .getOrNull()
                             ?.let { results += it }
                     }
-                    folder.close(false)
                 } finally {
-                    if (store.isConnected) runCatching { store.close() }
+                    runCatching { if (folder?.isOpen == true) folder.close(false) }
+                    runCatching { if (store?.isConnected == true) store.close() }
                 }
                 results
             }
@@ -510,13 +520,11 @@ class ImapSmtpClient(
         if (account.imapHost.isBlank()) return@withContext Result.success(Unit)
 
         runCatching {
-            val props = buildImapProps(account.imapHost, account.imapPort, account.useSsl)
-            val session = Session.getInstance(props)
-            val store = session.getStore(if (account.useSsl) "imaps" else "imap")
+            val store = openConnectedStore(account.imapHost, account.imapPort, account.emailAddress, password, account.useSsl)
+            var trashFolder: Folder? = null
             try {
-                store.connect(account.imapHost, account.imapPort, account.emailAddress, password)
                 val trashNames = listOf("[Gmail]/Trash", "Trash", "Deleted Items", "Deleted Messages", "INBOX.Trash")
-                val trashFolder = trashNames.firstNotNullOfOrNull { name ->
+                trashFolder = trashNames.firstNotNullOfOrNull { name ->
                     runCatching {
                         val f = store.getFolder(name)
                         if (f.exists()) f else null
@@ -531,7 +539,8 @@ class ImapSmtpClient(
                 }
                 trashFolder.close(true)
             } finally {
-                if (store.isConnected) store.close()
+                runCatching { if (trashFolder?.isOpen == true) trashFolder.close(false) }
+                runCatching { if (store.isConnected) store.close() }
             }
         }
     }
@@ -546,12 +555,10 @@ class ImapSmtpClient(
         if (account.imapHost.isBlank()) return@withContext Result.success(Unit)
 
         runCatching {
-            val props = buildImapProps(account.imapHost, account.imapPort, account.useSsl)
-            val session = Session.getInstance(props)
-            val store = session.getStore(if (account.useSsl) "imaps" else "imap")
+            val store = openConnectedStore(account.imapHost, account.imapPort, account.emailAddress, password, account.useSsl)
+            var inbox: Folder? = null
             try {
-                store.connect(account.imapHost, account.imapPort, account.emailAddress, password)
-                val inbox = store.getFolder("INBOX")
+                inbox = store.getFolder("INBOX")
                 inbox.open(Folder.READ_WRITE)
                 val matched = findMatchingMessages(inbox, thread, threadMessages)
                 if (matched.isNotEmpty()) {
@@ -568,7 +575,8 @@ class ImapSmtpClient(
                 }
                 inbox.close(true)
             } finally {
-                if (store.isConnected) store.close()
+                runCatching { if (inbox?.isOpen == true) inbox.close(false) }
+                runCatching { if (store.isConnected) store.close() }
             }
         }
     }
@@ -584,12 +592,10 @@ class ImapSmtpClient(
         if (account.imapHost.isBlank()) return@withContext Result.success(Unit)
 
         runCatching {
-            val props = buildImapProps(account.imapHost, account.imapPort, account.useSsl)
-            val session = Session.getInstance(props)
-            val store = session.getStore(if (account.useSsl) "imaps" else "imap")
+            val store = openConnectedStore(account.imapHost, account.imapPort, account.emailAddress, password, account.useSsl)
+            var inbox: Folder? = null
             try {
-                store.connect(account.imapHost, account.imapPort, account.emailAddress, password)
-                val inbox = store.getFolder("INBOX")
+                inbox = store.getFolder("INBOX")
                 inbox.open(Folder.READ_WRITE)
                 val matched = findMatchingMessages(inbox, thread, threadMessages)
                 if (matched.isNotEmpty()) {
@@ -597,7 +603,8 @@ class ImapSmtpClient(
                 }
                 inbox.close(flag == Flags.Flag.DELETED)
             } finally {
-                if (store.isConnected) store.close()
+                runCatching { if (inbox?.isOpen == true) inbox.close(false) }
+                runCatching { if (store.isConnected) store.close() }
             }
         }
     }
@@ -695,13 +702,43 @@ class ImapSmtpClient(
         return matchedBySeq.values.toTypedArray()
     }
 
+    private suspend fun openConnectedStore(
+        host: String,
+        port: Int,
+        emailAddress: String,
+        password: String,
+        useSsl: Boolean
+    ): javax.mail.Store {
+        var lastError: Exception? = null
+        val proto = if (useSsl) "imaps" else "imap"
+        for (attempt in 0..1) {
+            val props = buildImapProps(host, port, useSsl)
+            val session = Session.getInstance(props)
+            val store = session.getStore(proto)
+            try {
+                store.connect(host, port, emailAddress, password)
+                return store
+            } catch (authErr: javax.mail.AuthenticationFailedException) {
+                runCatching { if (store.isConnected) store.close() }
+                throw authErr
+            } catch (e: Exception) {
+                runCatching { if (store.isConnected) store.close() }
+                lastError = e
+                if (attempt == 0) {
+                    kotlinx.coroutines.delay(700L)
+                }
+            }
+        }
+        throw lastError ?: IllegalStateException("Could not connect to $host:$port")
+    }
+
     private fun buildImapProps(host: String, port: Int, useSsl: Boolean): Properties = Properties().apply {
         val proto = if (useSsl) "imaps" else "imap"
         put("mail.store.protocol", proto)
         put("mail.$proto.host", host)
         put("mail.$proto.port", port.toString())
-        put("mail.$proto.connectiontimeout", "10000")
-        put("mail.$proto.timeout", "15000")
+        put("mail.$proto.timeout", "25000")
+        put("mail.$proto.writetimeout", "15000")
         put("mail.$proto.fetchsize", "1048576")
         put("mail.$proto.partialfetch", "true")
         put("mail.$proto.peek", "true")
@@ -709,10 +746,87 @@ class ImapSmtpClient(
         put("mail.$proto.connectionpooltimeout", "60000")
         put("mail.$proto.ssl.checkserveridentity", "true")
         put("mail.$proto.ssl.protocols", "TLSv1.2 TLSv1.3")
-        if (!useSsl) {
+        if (useSsl) {
+            // Omit mail.imaps.connectiontimeout so Jakarta Mail invokes createSocket(host, port)
+            // on FastFailoverSslSocketFactory, which tries IPv4 + IPv6 with 5s per-IP failover.
+            put("mail.imaps.ssl.socketFactory", FastFailoverSslSocketFactory(perAddressTimeoutMs = 5_000, readTimeoutMs = 25_000))
+            put("mail.imaps.ssl.socketFactory.fallback", "false")
+        } else {
+            put("mail.imap.connectiontimeout", "15000")
             put("mail.imap.starttls.enable", "true")
             put("mail.imap.starttls.required", "true")
         }
+    }
+
+    /**
+     * Multi-IP (IPv4 + IPv6) failover SSLSocketFactory that prevents 10s hangs when a mobile
+     * carrier or Wi-Fi router stalls on a single IPv6 route for imap.gmail.com, while keeping
+     * full TLS 1.2/1.3 SNI and strict HTTPS/IMAPS hostname verification intact.
+     */
+    private class FastFailoverSslSocketFactory(
+        private val perAddressTimeoutMs: Int = 5_000,
+        private val readTimeoutMs: Int = 25_000
+    ) : javax.net.ssl.SSLSocketFactory() {
+
+        private val delegate = getDefault() as javax.net.ssl.SSLSocketFactory
+
+        override fun getDefaultCipherSuites(): Array<String> = delegate.defaultCipherSuites
+        override fun getSupportedCipherSuites(): Array<String> = delegate.supportedCipherSuites
+
+        override fun createSocket(): java.net.Socket = delegate.createSocket()
+
+        override fun createSocket(host: String, port: Int): java.net.Socket {
+            val resolved = runCatching { java.net.InetAddress.getAllByName(host).toList() }
+                .getOrElse { return delegate.createSocket(host, port) }
+            val candidates = orderAddressesForFastFailover(resolved).take(6)
+            var lastError: java.io.IOException? = null
+
+            for (addr in candidates) {
+                val raw = java.net.Socket()
+                try {
+                    raw.soTimeout = readTimeoutMs
+                    raw.connect(java.net.InetSocketAddress(addr, port), perAddressTimeoutMs)
+                    val ssl = delegate.createSocket(raw, host, port, true) as javax.net.ssl.SSLSocket
+                    val supported = ssl.supportedProtocols.filter { it == "TLSv1.3" || it == "TLSv1.2" }
+                    if (supported.isNotEmpty()) {
+                        ssl.enabledProtocols = supported.toTypedArray()
+                    }
+                    ssl.sslParameters = ssl.sslParameters.apply {
+                        endpointIdentificationAlgorithm = "HTTPS"
+                    }
+                    ssl.startHandshake()
+                    return ssl
+                } catch (e: java.io.IOException) {
+                    runCatching { raw.close() }
+                    lastError = e
+                }
+            }
+            throw lastError ?: java.io.IOException("Could not connect to $host:$port")
+        }
+
+        override fun createSocket(
+            s: java.net.Socket,
+            host: String,
+            port: Int,
+            autoClose: Boolean
+        ): java.net.Socket = delegate.createSocket(s, host, port, autoClose)
+
+        override fun createSocket(
+            host: String,
+            port: Int,
+            localHost: java.net.InetAddress,
+            localPort: Int
+        ): java.net.Socket = delegate.createSocket(host, port, localHost, localPort)
+
+        override fun createSocket(host: java.net.InetAddress, port: Int): java.net.Socket =
+            delegate.createSocket(host, port)
+
+        override fun createSocket(
+            address: java.net.InetAddress,
+            port: Int,
+            localAddress: java.net.InetAddress,
+            localPort: Int
+        ): java.net.Socket = delegate.createSocket(address, port, localAddress, localPort)
     }
 
     private data class ExtractedMime(
@@ -833,6 +947,23 @@ class ImapSmtpClient(
             val headerId = runCatching { msg.getHeader("Message-ID")?.firstOrNull() }.getOrNull()
             val mimeId = runCatching { (msg as? MimeMessage)?.messageID }.getOrNull()
             return resolveStableRemoteId(headerId, mimeId, uid, msg.messageNumber, timestamp)
+        }
+
+        /**
+         * Interleaves resolved DNS addresses with IPv4 first, then IPv6, so broken/blackholed
+         * IPv6 routes on Android mobile/Wi-Fi networks never stall IMAP connections for 10s,
+         * while IPv6-only networks still connect cleanly.
+         */
+        fun orderAddressesForFastFailover(addresses: List<java.net.InetAddress>): List<java.net.InetAddress> {
+            val v4 = addresses.filterIsInstance<java.net.Inet4Address>()
+            val v6 = addresses.filterIsInstance<java.net.Inet6Address>()
+            val ordered = ArrayList<java.net.InetAddress>(addresses.size)
+            val maxLen = maxOf(v4.size, v6.size)
+            for (i in 0 until maxLen) {
+                if (i < v4.size) ordered += v4[i]
+                if (i < v6.size) ordered += v6[i]
+            }
+            return ordered.ifEmpty { addresses }
         }
 
         /**

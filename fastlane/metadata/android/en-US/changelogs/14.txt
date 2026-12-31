@@ -1,0 +1,2 @@
+- Fix intermittent IMAP 10-second connection timeouts on mobile/Wi-Fi networks by adding multi-IP (IPv4/IPv6) fast failover with full TLS SNI verification, automatic retry, and leak-proof socket cleanup.
+- Style inbox status/error toasts to match the dark and light Apple iOS theme.
