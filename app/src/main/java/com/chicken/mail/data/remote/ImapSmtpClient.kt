@@ -380,7 +380,7 @@ class ImapSmtpClient(
                 accountId = account.id,
                 remoteThreadId = latest.remoteMessageId,
                 subject = msgs.first().subject.removePrefix("Re: ").removePrefix("RE: "),
-                snippet = latest.bodyPlain.replace("\n", " ").take(140),
+                snippet = EmailTextCleaner.formatSnippet(latest.bodyPlain),
                 primarySenderName = primaryExternal.senderName,
                 primarySenderEmail = primaryExternal.senderEmail,
                 participantsSummary = participants,

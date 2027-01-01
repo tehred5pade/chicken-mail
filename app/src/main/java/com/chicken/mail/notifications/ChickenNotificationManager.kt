@@ -65,7 +65,10 @@ class ChickenNotificationManager(private val context: Context) {
 
         val safeSenderName = message.senderName.ifBlank { message.senderEmail.ifBlank { "Unknown" } }
         val safeAccountName = account.displayName.ifBlank { account.emailAddress.ifBlank { "Me" } }
-        val safeBody = message.bodyPlain.ifBlank { thread.subject.ifBlank { "(New email)" } }
+        val safeBody = com.chicken.mail.data.remote.EmailTextCleaner.formatForNotification(
+            rawBody = message.bodyPlain,
+            fallback = thread.subject.ifBlank { "(New email)" }
+        )
 
         val senderPerson = Person.Builder()
             .setName(safeSenderName)

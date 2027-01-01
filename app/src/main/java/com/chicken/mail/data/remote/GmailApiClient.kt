@@ -291,7 +291,7 @@ class GmailApiClient(
             accountId = account.id,
             remoteThreadId = remoteThreadId,
             subject = threadSubject,
-            snippet = latest.bodyPlain.replace("\n", " ").take(140),
+            snippet = EmailTextCleaner.formatSnippet(latest.bodyPlain),
             primarySenderName = firstExternal.senderName,
             primarySenderEmail = firstExternal.senderEmail,
             participantsSummary = participants,

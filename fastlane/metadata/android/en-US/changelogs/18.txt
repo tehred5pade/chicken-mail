@@ -1,0 +1,2 @@
+- Fixed huge empty blank spaces and stray "96" text in email notifications (strips HTML <head>, Outlook MSO XML comments, invisible preheader padding characters, and space-only blank lines)
+- Formatted notification previews and inbox snippets into clean, compact flowing text with zero blank vertical gaps
